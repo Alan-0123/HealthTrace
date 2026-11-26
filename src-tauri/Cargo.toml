@@ -1,0 +1,41 @@
+[package]
+name = "health-trace"
+version = "1.0.0"
+description = "HealthTrace - 家庭体检报告管理系统"
+authors = ["HealthTrace"]
+edition = "2021"
+rust-version = "1.82"
+
+[lib]
+name = "health_trace_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+# Windows 本地 OCR（系统内置引擎，完全离线）。关闭后仍可导入可搜索文本 PDF 并人工录入。
+default = ["win-ocr"]
+win-ocr = ["dep:windows"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+aes-gcm = "0.10.3"
+argon2 = "0.5.3"
+base64 = "0.23.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+image = { version = "0.25.6", default-features = false, features = ["jpeg", "png"] }
+lopdf = "0.36.0"
+pdf-extract = "0.12.1"
+rand = "0.9.5"
+regex = "1.13.2"
+rusqlite = { version = "0.40.2", features = ["bundled-sqlcipher-vendored-openssl"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.10.9"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-shell = "2"
+thiserror = "2.0.21"
+uuid = { version = "1.20.0", features = ["v4"] }
+windows = { version = "0.62.2", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Foundation", "Globalization", "Security_Cryptography"], optional = true }
+zeroize = "1.8.2"

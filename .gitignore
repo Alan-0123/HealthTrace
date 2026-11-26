@@ -1,0 +1,66 @@
+# 依赖与构建产物
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+tools/pdf_sidecar/build/
+tools/pdf_sidecar/__pycache__/
+__pycache__/
+*.pyc
+
+# 日志与临时文件
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+
+# 本地数据（绝不入库）
+*.db
+*.db-wal
+*.db-shm
+*.htbak
+vault/
+backups/
+staging/
+meta.json
+
+# 编辑器
+.vscode/
+.idea/
+
+# 环境变量与本地配置（示例文件可入库）
+.env
+.env.*
+!.env.example
+*.local
+
+# 密钥、证书与凭证文件
+*.pem
+*.key
+*.p12
+*.pfx
+*.cer
+*.crt
+*.der
+*.asc
+*.gpg
+id_rsa*
+id_ed25519*
+credentials*
+service-account*.json
+*-credentials.json
+
+# 本地工作记忆、备份、临时产物（不入库）
+.workbuddy/
+*.bak*
+*.orig
+*.rej
+*.tsbuildinfo
+coverage/
+
+# 可执行的发布包与压缩包（PDF sidecar 是源码依赖，必须入库）
+*.exe
+!src-tauri/binaries/*.exe
+*.msi
+*.zip
+*.7z

@@ -1,0 +1,21 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "HealthTrace 最小权限能力集：核心 IPC、文件选择器，以及仅用于 PDF 文字层解析的受限 sidecar。",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "dialog:allow-save",
+    {
+      "identifier": "shell:allow-spawn",
+      "allow": [
+        {
+          "name": "binaries/extract_pdf",
+          "sidecar": true,
+          "args": [{ "validator": "\\S+" }]
+        }
+      ]
+    }
+  ]
+}

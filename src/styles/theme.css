@@ -1,0 +1,579 @@
+/* 康迹 HealthTrace 设计令牌 —— 医疗蓝白风格
+   主色 #3478F6 / 辅助 #EAF2FF / 背景 #F5F8FD / 卡片 #FFFFFF
+   文字 #263445 / 次要 #8492A6
+   正常=绿 · 偏高=橙红 · 偏低=蓝
+   原则：扁平、克制、以可读性优先，不使用大面积渐变与重阴影。 */
+
+:root {
+  --ht-primary: #3478f6;
+  --ht-primary-hover: #2b6ae0;
+  --ht-primary-weak: #eaf2ff;
+  --ht-bg: #f5f8fd;
+  --ht-card: #ffffff;
+  --ht-text: #263445;
+  --ht-text-2: #8492a6;
+  --ht-border: #e6edf7;
+  --ht-border-strong: #d6e0ee;
+  --ht-radius: 12px;
+  --ht-radius-sm: 8px;
+  /* 语义表面色：组件统一引用，深色主题只需重定义这一层 */
+  --ht-surface: var(--ht-card);
+  --ht-surface-subtle: #f8fafd;
+  --ht-surface-muted: #f2f5fa;
+  --ht-surface-hover: #f6f9fe;
+  --ht-surface-accent: #fbfdff;
+  --ht-border-soft: #edf2f9;
+  --ht-text-3: #5b6b82;
+  --ht-text-4: #a3aebf;
+  --ht-text-5: #8492a6;
+  --ht-on-accent: #ffffff;
+  --ht-accent-border: #c6dbfd;
+  --ht-normal: #2ba471;
+  --ht-normal-weak: #e8f7f0;
+  --ht-high: #e8833a;
+  --ht-high-weak: #fdf1e7;
+  --ht-low: #3478f6;
+  --ht-low-weak: #eaf2ff;
+  --ht-danger: #e5484d;
+  --ht-danger-weak: #fdecec;
+  --ht-shadow: 0 1px 2px rgba(38, 52, 69, 0.05);
+  --ht-shadow-md: 0 4px 16px rgba(38, 52, 69, 0.06);
+  --ht-font-scale: 1;
+  --ht-font-inverse: 1;
+
+  /* Element Plus 主题映射 */
+  --el-color-primary: #3478f6;
+  --el-color-primary-light-3: #6d9cf9;
+  --el-color-primary-light-5: #9abcfb;
+  --el-color-primary-light-7: #c6dbfd;
+  --el-color-primary-light-8: #dce9fe;
+  --el-color-primary-light-9: #eaf2ff;
+  --el-color-success: #2ba471;
+  --el-color-warning: #e8833a;
+  --el-color-danger: #e5484d;
+  --el-color-info: #8492a6;
+  --el-text-color-primary: #263445;
+  --el-text-color-regular: #46556b;
+  --el-text-color-secondary: #8492a6;
+  --el-border-color: #e6edf7;
+  --el-border-color-light: #edf2f9;
+  --el-fill-color-blank: #ffffff;
+  --el-bg-color: #ffffff;
+  --el-font-size-base: 14px;
+  --el-border-radius-base: 8px;
+}
+
+/* 深色主题：仅覆盖显示令牌，不改业务数据与功能逻辑 */
+html.dark {
+  color-scheme: dark;
+  --ht-primary: #5b95ff;
+  --ht-primary-hover: #4b83ee;
+  --ht-primary-weak: #1a3358;
+  --ht-bg: #111722;
+  --ht-card: #1a2331;
+  --ht-text: #e7edf7;
+  --ht-text-2: #9aa9bd;
+  --ht-border: #2b384c;
+  --ht-border-strong: #3a4a61;
+  --ht-surface: var(--ht-card);
+  --ht-surface-subtle: #202b3b;
+  --ht-surface-muted: #243044;
+  --ht-surface-hover: #223044;
+  --ht-surface-accent: #1f2a3a;
+  --ht-border-soft: #243044;
+  --ht-text-3: #aab8cc;
+  --ht-text-4: #8292a8;
+  --ht-text-5: #9aa9bd;
+  --ht-on-accent: #ffffff;
+  --ht-accent-border: #2f4a6d;
+  --ht-normal: #3ecf8e;
+  --ht-normal-weak: #14382c;
+  --ht-high: #f0a35c;
+  --ht-high-weak: #3b2a1a;
+  --ht-low: #5b95ff;
+  --ht-low-weak: #1a3358;
+  --ht-danger: #ff6b6f;
+  --ht-danger-weak: #3d1f25;
+  --ht-shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+  --ht-shadow-md: 0 8px 28px rgba(0, 0, 0, 0.32);
+  --el-color-primary: #5b95ff;
+  --el-color-primary-light-3: #3f74c7;
+  --el-color-primary-light-5: #315b9c;
+  --el-color-primary-light-7: #25436f;
+  --el-color-primary-light-8: #1d3455;
+  --el-color-primary-light-9: #17253a;
+  --el-color-primary-dark-2: #7fadff;
+  --el-color-success: #3ecf8e;
+  --el-color-success-light-3: #2c9468;
+  --el-color-success-light-5: #227052;
+  --el-color-success-light-7: #1a503c;
+  --el-color-success-light-9: #14382c;
+  --el-color-warning: #f0a35c;
+  --el-color-warning-light-3: #a9743f;
+  --el-color-warning-light-5: #7d562f;
+  --el-color-warning-light-7: #533a1f;
+  --el-color-warning-light-9: #3b2a1a;
+  --el-color-danger: #ff6b6f;
+  --el-color-danger-light-3: #b34a4d;
+  --el-color-danger-light-5: #85383b;
+  --el-color-danger-light-7: #58262a;
+  --el-color-danger-light-9: #3d1f25;
+  --el-color-info: #9aa9bd;
+  --el-color-info-light-3: #6b788b;
+  --el-color-info-light-5: #515c6b;
+  --el-color-info-light-7: #383f4a;
+  --el-color-info-light-9: #242c39;
+  --el-text-color-primary: #e7edf7;
+  --el-text-color-regular: #c5d0e0;
+  --el-text-color-secondary: #9aa9bd;
+  --el-text-color-placeholder: #8292a8;
+  --el-text-color-disabled: #6f7e93;
+  --el-border-color: #2b384c;
+  --el-border-color-light: #243044;
+  --el-border-color-lighter: #202b3b;
+  --el-border-color-extra-light: #1c2533;
+  --el-border-color-dark: #3a4a61;
+  --el-border-color-darker: #4a5d78;
+  --el-fill-color: #223044;
+  --el-fill-color-light: #1f2a3a;
+  --el-fill-color-lighter: #1d2635;
+  --el-fill-color-extra-light: #1a2331;
+  --el-fill-color-dark: #29384c;
+  --el-fill-color-darker: #34455c;
+  --el-fill-color-blank: #1a2331;
+  --el-bg-color: #1a2331;
+  --el-bg-color-page: #111722;
+  --el-bg-color-overlay: #202b3b;
+  --el-mask-color: rgba(8, 12, 18, 0.72);
+  --el-table-bg-color: #1a2331;
+  --el-table-tr-bg-color: #1a2331;
+  --el-table-header-bg-color: #202b3b;
+  --el-table-row-hover-bg-color: #223044;
+  --el-input-bg-color: #1a2331;
+  --el-button-bg-color: #223044;
+  --el-dialog-bg-color: #1a2331;
+}
+
+/* 兼容现有组件少量硬编码浅色；报告画布/图片保持原色，避免改变报告内容观感 */
+html.dark .panel,
+html.dark .ht-card,
+html.dark .sidebar,
+html.dark .topbar,
+html.dark .nav-tabs,
+html.dark .stat,
+html.dark .toolbar,
+html.dark .foot,
+html.dark .context-menu,
+html.dark .path-box,
+html.dark .drop-zone,
+html.dark .file-row,
+html.dark .summary,
+html.dark .info-item,
+html.dark .item,
+html.dark .form-card,
+html.dark .notice,
+html.dark .preview {
+  background: var(--ht-card) !important;
+  color: var(--ht-text) !important;
+  border-color: var(--ht-border) !important;
+}
+
+html.dark .ht-muted,
+html.dark .row-label em,
+html.dark .theme-hint,
+html.dark .privacy-item p,
+html.dark .cell-sub,
+html.dark .hint,
+html.dark .foot,
+html.dark .meta-item .k {
+  color: var(--ht-text-2) !important;
+}
+
+html.dark .nav-item:hover,
+html.dark .tab-action:hover,
+html.dark .panel-toggle:hover,
+html.dark .theme-card:hover:not(:disabled) {
+  background: var(--ht-primary-weak) !important;
+}
+
+html.dark ::-webkit-scrollbar-thumb {
+  background: #3a4a61;
+}
+
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: #4a5d78;
+}
+
+.shell.ht-narrow .theme-options {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.shell.ht-tiny .theme-options {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--ht-bg);
+  color: var(--ht-text);
+  font-family: 'Microsoft YaHei UI', 'Microsoft YaHei', 'PingFang SC', 'Segoe UI', system-ui,
+    sans-serif;
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* 统一滚动条，避免 Windows 默认样式过于粗重 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-thumb {
+  background: #d5dfec;
+  border-radius: 8px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #c0cee0;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* ------------------------------- 版式基础 ------------------------------- */
+.ht-page {
+  width: 100%;
+  padding: 14px 12px 20px;
+  min-width: 0;
+}
+
+/* 页面内连续卡片之间留 12px；网格容器已自带 gap，不受影响 */
+.ht-page > .panel + .panel {
+  margin-top: 12px;
+}
+
+/* 内容区变窄时，内联固定宽度的筛选控件不得撑破容器 */
+.shell.ht-compact .ht-page [style*='width'],
+.shell.ht-narrow .ht-page [style*='width'],
+.shell.ht-tiny .ht-page [style*='width'] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* ------------------- 内容区断点（类挂在 .shell 上） ------------------- */
+/* 注意：这些规则必须写在全局样式里。
+   作用域样式中的 :global(.ht-xxx) .foo 会被编译成 .ht-xxx，
+   导致断点类直接命中 .shell / html 并触发 display:none 白屏。 */
+.shell.ht-compact .top-grid,
+.shell.ht-compact .bottom-grid,
+.shell.ht-compact .step-grid,
+.shell.ht-compact .grid-2,
+.shell.ht-compact .grid-3,
+.shell.ht-compact .grid,
+.shell.ht-compact .privacy-grid {
+  grid-template-columns: 1fr;
+}
+
+.shell.ht-compact .dict-body {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.shell.ht-compact .category-card {
+  width: 100%;
+}
+
+.shell.ht-compact .meta-grid {
+  grid-template-columns: 1fr 1fr;
+}
+
+.shell.ht-narrow .meta-grid {
+  grid-template-columns: 1fr;
+}
+
+.shell.ht-narrow .toolbar {
+  flex-wrap: wrap;
+}
+
+.shell.ht-compact .left {
+  min-height: 360px;
+}
+
+.shell.ht-compact .mixed {
+  max-width: 100%;
+}
+
+.shell.ht-compact .stats {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.shell.ht-narrow .stats {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.shell.ht-tiny .stats {
+  grid-template-columns: 1fr;
+}
+
+.shell.ht-narrow .filter-grid {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.shell.ht-narrow .filter-grid .field--abnormal,
+.shell.ht-narrow .filter-grid .field--abnormal.field--collapsed,
+.shell.ht-narrow .filter-grid .field--date,
+.shell.ht-narrow .filter-grid .field--date.field--collapsed,
+.shell.ht-narrow .filter-grid .actions--expanded,
+.shell.ht-narrow .filter-grid .actions--collapsed {
+  grid-row: auto;
+  grid-column: auto;
+}
+
+.shell.ht-narrow .filter-grid .filter-actions {
+  grid-column: span 2;
+}
+
+.shell.ht-tiny .filter-grid {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.shell.ht-tiny .filter-grid .filter-actions {
+  grid-column: span 1;
+}
+
+.shell.ht-tiny .nav-tabs {
+  height: 38px;
+  padding: 0 8px;
+  gap: 4px;
+}
+
+.shell.ht-tiny .nav-tabs .nav-tab {
+  max-width: 132px;
+  padding: 0 9px;
+  margin: 5px 0;
+  font-size: 12.5px;
+}
+
+.shell.ht-tiny .nav-tabs .action-text {
+  display: none;
+}
+
+html.ht-zoom-high .unlock-page {
+  grid-template-columns: 1fr;
+}
+
+html.ht-zoom-high .unlock-page .brand {
+  display: none;
+}
+
+img,
+canvas {
+  max-width: 100%;
+}
+
+.ht-page-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 16px;
+  margin-bottom: 18px;
+}
+
+.ht-page-head > * {
+  min-width: 0;
+}
+
+.ht-page-title {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+  margin: 0 0 4px;
+}
+
+.ht-page-desc {
+  color: var(--ht-text-2);
+  font-size: 13px;
+  margin: 0;
+  line-height: 1.6;
+}
+
+.ht-card {
+  background: var(--ht-card);
+  border: 1px solid var(--ht-border);
+  border-radius: var(--ht-radius);
+  box-shadow: var(--ht-shadow);
+}
+
+.ht-card-pad {
+  padding: 18px 20px;
+}
+
+.ht-section-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ht-text);
+  margin: 0;
+}
+
+.ht-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.ht-row-between {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ht-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ht-muted {
+  color: var(--ht-text-2);
+  font-size: 13px;
+}
+
+.ht-num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum';
+}
+
+.ht-abnormal {
+  font-weight: 600;
+}
+
+.ht-abnormal-high {
+  color: var(--ht-high);
+}
+.ht-abnormal-low {
+  color: var(--ht-low);
+}
+.ht-abnormal-normal {
+  color: var(--ht-normal);
+}
+.ht-abnormal-unknown {
+  color: var(--ht-text-2);
+}
+
+.ht-empty {
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--ht-text-2);
+  font-size: 13px;
+}
+
+.ht-divider {
+  height: 1px;
+  background: var(--ht-border);
+  margin: 16px 0;
+}
+
+.ht-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  line-height: 18px;
+  background: var(--ht-primary-weak);
+  color: var(--ht-primary);
+}
+
+.ht-pill-normal {
+  background: var(--ht-normal-weak);
+  color: var(--ht-normal);
+}
+.ht-pill-high {
+  background: var(--ht-high-weak);
+  color: var(--ht-high);
+}
+.ht-pill-low {
+  background: var(--ht-low-weak);
+  color: var(--ht-low);
+}
+.ht-pill-danger {
+  background: var(--ht-danger-weak);
+  color: var(--ht-danger);
+}
+
+/* --------------------------- Element Plus 微调 --------------------------- */
+.el-button {
+  font-weight: 500;
+}
+
+.el-table {
+  --el-table-border-color: var(--ht-border);
+  --el-table-header-bg-color: var(--ht-surface-accent);
+  --el-table-header-text-color: var(--ht-text-3);
+  --el-table-row-hover-bg-color: var(--ht-surface-hover);
+  font-size: 13px;
+}
+
+.el-table .cell {
+  overflow-wrap: anywhere;
+}
+
+/* 浮层 teleport 到 body，不参与 #app 的 zoom；用变量同步可读字号，不改定位 */
+.el-popper,
+.el-overlay {
+  --el-font-size-base: calc(14px * var(--ht-font-scale, 1));
+  --el-component-size: calc(32px * var(--ht-font-scale, 1));
+  --el-component-size-small: calc(24px * var(--ht-font-scale, 1));
+  --el-component-size-large: calc(40px * var(--ht-font-scale, 1));
+  font-size: var(--el-font-size-base);
+}
+
+.el-table th.el-table__cell {
+  font-weight: 600;
+}
+
+.el-card {
+  border-radius: var(--ht-radius);
+}
+
+.el-dialog {
+  border-radius: 14px;
+}
+
+.el-dialog__title {
+  font-weight: 600;
+}
+
+.el-input__wrapper,
+.el-select__wrapper {
+  border-radius: 8px;
+}
+
+.el-tag {
+  border-radius: 6px;
+}
+
+.el-drawer__header {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--ht-border);
+}
+
+/* ------------------------------ 日志/代码块 ------------------------------ */
+.ht-mono {
+  font-family: 'Cascadia Mono', 'Consolas', monospace;
+  font-size: 12px;
+  color: var(--ht-text-3);
+  word-break: break-all;
+}
