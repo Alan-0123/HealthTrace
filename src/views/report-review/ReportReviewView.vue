@@ -25,6 +25,7 @@ import { REPORT_TYPES } from '@/types';
 import type {
   CandidateItem,
   CandidateItemInput,
+  ExamItem,
   ReportCandidate,
   ReportType,
 } from '@/types';
@@ -256,7 +257,72 @@ function onDictChange(itemId: string): void {
   addForm.itemName = hit.standardName;
   addForm.dictionaryItemId = hit.id;
   addForm.itemCode = hit.abbreviation ?? '';
-  if (!addForm.unit) addForm.unit = hit.defaultUnit ?? '';
+  // 单位与参考范围以字典定义为权威来源，选中即回显，无需重复录入。
+  addForm.unit = hit.defaultUnit ?? '';
+  addForm.referenceText = hit.defaultReferenceText ?? '';
+  addForm.referenceMin = hit.defaultReferenceMin;
+  addForm.referenceMax = hit.defaultReferenceMax;
+}
+
+/** 通用检查项目：识别内容仅有结果或图片时，可一键补入候选列表。 */
+const QUICK_ITEM_NAMES = ['影像检查', '病理诊断', '检查结果', '检查结论'];
+const quickItems = computed(() =>
+  QUICK_ITEM_NAMES.map((name) => dictionary.value.find((i) => i.standardName === name))
+    .filter((i): i is ExamItem => Boolean(i))
+    .map((i) => ({ id: i.id, name: i.standardName })),
+);
+
+/**
+ * 快捷添加通用项目：复用「补充项目」弹窗并预选对应字典项。
+ * 后端要求结果非空，因此不能直接建空项，需引导用户填写结果后提交；
+ * 字典的单位与参考范围由 onDictChange 自动回显。
+ */
+function onQuickAdd(item: { id: string; name: string; pageNo?: number }): void {
+  void refreshDictionary();
+  Object.assign(addForm, {
+    itemName: item.name,
+    itemCode: '',
+    resultText: '',
+    unit: '',
+    referenceMin: null,
+    referenceMax: null,
+    referenceText: '',
+    pageNo: item.pageNo ?? candidate.value?.pageCount ?? 1,
+    remark: '',
+    dictionaryItemId: null,
+  });
+  // 预选项可能排在字典前 50 项之外；用其名称作为筛选词，确保出现在下拉选项中，
+  // 否则 el-select 找不到对应 option 会直接显示裸 ID。
+  addDictFilter.value = item.name;
+  addDictItemId.value = item.id;
+  onDictChange(item.id);
+  addVisible.value = true;
+}
+
+function onQuickAddCommand(itemId: string): void {
+  const hit = quickItems.value.find((i) => i.id === itemId);
+  if (hit) void onQuickAdd(hit);
+}
+
+/** 单位展示：识别值缺失时回显已匹配字典项目的定义。 */
+function displayUnit(item: CandidateItem): string {
+  if (item.unit?.trim()) return item.unit;
+  const dict = item.standardItemId ? dictStore.byId(item.standardItemId) : undefined;
+  return dict?.defaultUnit || '—';
+}
+
+/** 参考范围展示：识别值缺失时回显已匹配字典项目的定义。 */
+function displayReference(item: CandidateItem): string {
+  if (item.referenceText?.trim()) return item.referenceText;
+  if (item.referenceMin !== null && item.referenceMax !== null) {
+    return `${item.referenceMin} - ${item.referenceMax}`;
+  }
+  const dict = item.standardItemId ? dictStore.byId(item.standardItemId) : undefined;
+  if (dict?.defaultReferenceText?.trim()) return dict.defaultReferenceText;
+  if (dict?.defaultReferenceMin != null && dict?.defaultReferenceMax != null) {
+    return `${dict.defaultReferenceMin} - ${dict.defaultReferenceMax}`;
+  }
+  return '—';
 }
 
 function openCreateDict(): void {
@@ -547,7 +613,11 @@ watch(
     <SplitView v-else v-loading="loading" :initial="46" :min="28" :max="72" persist-key="review">
       <template #left>
         <section class="ht-card left">
-          <ReportPreview :candidate-id="candidateId" />
+          <ReportPreview
+            :candidate-id="candidateId"
+            :quick-items="quickItems"
+            @quick-add="onQuickAdd"
+          />
         </section>
       </template>
 
@@ -603,12 +673,26 @@ watch(
             >
               全选
             </el-checkbox>
+            <el-dropdown v-if="quickItems.length" @command="onQuickAddCommand">
+              <el-button size="small">快捷添加</el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item
+                    v-for="item in quickItems"
+                    :key="item.id"
+                    :command="item.id"
+                  >
+                    {{ item.name }}
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
             <el-button size="small" @click="openAdd">
               <SvgIcon name="plus" :size="14" style="margin-right: 4px" />补充项目
             </el-button>
           </template>
 
-          <el-table :data="candidate?.items ?? []" size="small" max-height="440" empty-text="未识别到检测项目，请点击“补充项目”手动录入">
+          <el-table :data="candidate?.items ?? []" size="small" max-height="440" empty-text="未识别到检测项目，可使用“快捷添加”补入通用项目，或点击“补充项目”手动录入">
             <el-table-column width="46" align="center">
               <template #default="{ row }">
                 <el-checkbox
@@ -645,19 +729,12 @@ watch(
             </el-table-column>
             <el-table-column label="单位" width="86">
               <template #default="{ row }">
-                <span class="ht-muted">{{ row.unit || '—' }}</span>
+                <span class="ht-muted">{{ displayUnit(row) }}</span>
               </template>
             </el-table-column>
             <el-table-column label="参考范围" width="118">
               <template #default="{ row }">
-                <span class="ht-num">
-                  {{
-                    row.referenceText ||
-                    (row.referenceMin !== null && row.referenceMax !== null
-                      ? `${row.referenceMin} - ${row.referenceMax}`
-                      : '—')
-                  }}
-                </span>
+                <span class="ht-num">{{ displayReference(row) }}</span>
               </template>
             </el-table-column>
             <el-table-column label="判定" width="76" align="center">

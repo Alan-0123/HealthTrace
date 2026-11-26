@@ -82,6 +82,7 @@ pub fn run() {
             commands::dictionary::create_exam_item,
             commands::dictionary::update_exam_item,
             commands::dictionary::delete_exam_item,
+            commands::dictionary::create_exam_category,
             commands::dictionary::update_exam_category,
             commands::dictionary::delete_exam_category,
             // 统计与异常

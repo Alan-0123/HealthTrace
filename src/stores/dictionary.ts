@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { defineStore } from 'pinia';
 import {
+  createExamCategory as apiCreateCategory,
   createExamItem as apiCreateItem,
   deleteExamCategory as apiDeleteCategory,
   deleteExamItem as apiDeleteItem,
@@ -11,6 +12,7 @@ import {
 } from '@/api/dictionary';
 import type {
   ExamCategory,
+  ExamCategoryInput,
   ExamCategoryUpdate,
   ExamItem,
   ExamItemInput,
@@ -43,7 +45,7 @@ export const useDictionaryStore = defineStore('dictionary', () => {
 
   function fingerprint(list: ExamItem[], cats: ExamCategory[]): string {
     return JSON.stringify([
-      cats.map((c) => [c.id, c.name]),
+      cats.map((c) => [c.id, c.name, c.parentId, c.sortOrder]),
       list.map((i) => [
         i.id,
         i.categoryId,
@@ -51,6 +53,9 @@ export const useDictionaryStore = defineStore('dictionary', () => {
         i.abbreviation,
         i.aliases,
         i.defaultUnit,
+        i.defaultReferenceText,
+        i.defaultReferenceMin,
+        i.defaultReferenceMax,
         i.resultType,
       ]),
     ]);
@@ -107,7 +112,13 @@ export const useDictionaryStore = defineStore('dictionary', () => {
     await load(true);
   }
 
-  async function renameCategory(categoryId: string, data: ExamCategoryUpdate): Promise<ExamCategory> {
+  async function createCategory(input: ExamCategoryInput): Promise<ExamCategory> {
+    const created = await apiCreateCategory(input);
+    await load(true);
+    return created;
+  }
+
+  async function updateCategory(categoryId: string, data: ExamCategoryUpdate): Promise<ExamCategory> {
     const updated = await apiUpdateCategory(categoryId, data);
     await load(true);
     return updated;
@@ -131,7 +142,8 @@ export const useDictionaryStore = defineStore('dictionary', () => {
     createItem,
     updateItem,
     removeItem,
-    renameCategory,
+    createCategory,
+    updateCategory,
     removeCategory,
   };
 });

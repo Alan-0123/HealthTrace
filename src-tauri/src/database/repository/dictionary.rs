@@ -4,7 +4,9 @@
 //! 但删除正式结果仍在引用的项目会被拒绝，避免破坏趋势聚合口径。
 
 use crate::errors::{AppError, AppResult};
-use crate::models::{ExamCategory, ExamItem, ExamItemInput, ExamItemPatch};
+use crate::models::{
+    ExamCategory, ExamCategoryInput, ExamCategoryUpdate, ExamItem, ExamItemInput, ExamItemPatch,
+};
 use crate::utils;
 use rusqlite::{params, Connection, OptionalExtension};
 
@@ -33,16 +35,17 @@ pub fn category_for_report_type(report_type: &str) -> Option<&'static str> {
 
 pub fn categories(conn: &Connection) -> AppResult<Vec<ExamCategory>> {
     let mut stmt = conn.prepare(
-        "SELECT c.id, c.name, c.sort_order,
+        "SELECT c.id, c.name, c.parent_id, c.sort_order,
                 (SELECT COUNT(*) FROM examination_item i WHERE i.category_id = c.id)
-         FROM examination_category c ORDER BY c.sort_order ASC",
+         FROM examination_category c ORDER BY c.sort_order ASC, c.name ASC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(ExamCategory {
             id: row.get(0)?,
             name: row.get(1)?,
-            sort_order: row.get(2)?,
-            item_count: row.get(3)?,
+            parent_id: row.get(2)?,
+            sort_order: row.get(3)?,
+            item_count: row.get(4)?,
         })
     })?;
     let mut out = Vec::new();
@@ -55,39 +58,45 @@ pub fn categories(conn: &Connection) -> AppResult<Vec<ExamCategory>> {
 pub fn items(conn: &Connection, category_id: Option<&str>) -> AppResult<Vec<ExamItem>> {
     let mut stmt = conn.prepare(
         "SELECT i.id, i.category_id, c.name, i.standard_name, i.english_name, i.abbreviation,
-                i.aliases, i.default_unit, i.result_type, i.description
+                i.aliases, i.default_unit, i.default_reference_text, i.default_reference_min,
+                i.default_reference_max, i.result_type, i.description
          FROM examination_item i
          JOIN examination_category c ON c.id = i.category_id
          WHERE (?1 IS NULL OR i.category_id = ?1)
          ORDER BY c.sort_order ASC, i.standard_name ASC",
     )?;
-    let rows = stmt.query_map(params![category_id], |row| {
-        let aliases: Option<String> = row.get(6)?;
-        Ok(ExamItem {
-            id: row.get(0)?,
-            category_id: row.get(1)?,
-            category_name: row.get(2)?,
-            standard_name: row.get(3)?,
-            english_name: row.get(4)?,
-            abbreviation: row.get(5)?,
-            aliases: aliases
-                .map(|a| {
-                    a.split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            default_unit: row.get(7)?,
-            result_type: row.get(8)?,
-            description: row.get(9)?,
-        })
-    })?;
+    let rows = stmt.query_map(params![category_id], |row| map_exam_item(row))?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r?);
     }
     Ok(out)
+}
+
+fn map_exam_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExamItem> {
+    let aliases: Option<String> = row.get(6)?;
+    Ok(ExamItem {
+        id: row.get(0)?,
+        category_id: row.get(1)?,
+        category_name: row.get(2)?,
+        standard_name: row.get(3)?,
+        english_name: row.get(4)?,
+        abbreviation: row.get(5)?,
+        aliases: aliases
+            .map(|a| {
+                a.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default(),
+        default_unit: row.get(7)?,
+        default_reference_text: row.get(8)?,
+        default_reference_min: row.get(9)?,
+        default_reference_max: row.get(10)?,
+        result_type: row.get(11)?,
+        description: row.get(12)?,
+    })
 }
 
 /// 依据项目名称或缩写匹配标准项目 ID。
@@ -226,33 +235,13 @@ fn ensure_standard_name_available(
 pub fn get_item(conn: &Connection, item_id: &str) -> AppResult<ExamItem> {
     let mut stmt = conn.prepare(
         "SELECT i.id, i.category_id, c.name, i.standard_name, i.english_name, i.abbreviation,
-                i.aliases, i.default_unit, i.result_type, i.description
+                i.aliases, i.default_unit, i.default_reference_text, i.default_reference_min,
+                i.default_reference_max, i.result_type, i.description
          FROM examination_item i
          JOIN examination_category c ON c.id = i.category_id
          WHERE i.id = ?1",
     )?;
-    let mut rows = stmt.query_map([item_id], |row| {
-        let aliases: Option<String> = row.get(6)?;
-        Ok(ExamItem {
-            id: row.get(0)?,
-            category_id: row.get(1)?,
-            category_name: row.get(2)?,
-            standard_name: row.get(3)?,
-            english_name: row.get(4)?,
-            abbreviation: row.get(5)?,
-            aliases: aliases
-                .map(|a| {
-                    a.split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect()
-                })
-                .unwrap_or_default(),
-            default_unit: row.get(7)?,
-            result_type: row.get(8)?,
-            description: row.get(9)?,
-        })
-    })?;
+    let mut rows = stmt.query_map([item_id], |row| map_exam_item(row))?;
     rows.next()
         .transpose()?
         .ok_or_else(|| AppError::not_found("字典项目不存在或已被删除。"))
@@ -285,8 +274,9 @@ pub fn create_item(conn: &Connection, input: &ExamItemInput) -> AppResult<ExamIt
     conn.execute(
         "INSERT INTO examination_item
          (id, category_id, standard_name, english_name, abbreviation, aliases,
-          default_unit, result_type, description, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+          default_unit, default_reference_text, default_reference_min, default_reference_max,
+          result_type, description, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             id,
             category_id,
@@ -295,6 +285,9 @@ pub fn create_item(conn: &Connection, input: &ExamItemInput) -> AppResult<ExamIt
             input.abbreviation.as_deref().map(str::trim).filter(|v| !v.is_empty()),
             aliases,
             input.default_unit.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            input.default_reference_text.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            input.default_reference_min,
+            input.default_reference_max,
             result_type,
             input.description.as_deref().map(str::trim).filter(|v| !v.is_empty()),
             utils::now_ms()
@@ -355,6 +348,9 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &ExamItemPatch) -> A
         None => current.aliases.clone(),
         Some(list) => clean_aliases(list),
     };
+    let reference_text = clear(&patch.default_reference_text, &current.default_reference_text);
+    let reference_min = patch.default_reference_min.or(current.default_reference_min);
+    let reference_max = patch.default_reference_max.or(current.default_reference_max);
 
     conn.execute(
         "UPDATE examination_item SET
@@ -364,9 +360,12 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &ExamItemPatch) -> A
             abbreviation = ?4,
             aliases = ?5,
             default_unit = ?6,
-            result_type = ?7,
-            description = ?8
-         WHERE id = ?9",
+            default_reference_text = ?7,
+            default_reference_min = ?8,
+            default_reference_max = ?9,
+            result_type = ?10,
+            description = ?11
+         WHERE id = ?12",
         params![
             category_id,
             standard_name,
@@ -374,12 +373,104 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &ExamItemPatch) -> A
             clear(&patch.abbreviation, &current.abbreviation),
             aliases.join(","),
             clear(&patch.default_unit, &current.default_unit),
+            reference_text,
+            reference_min,
+            reference_max,
             result_type,
             clear(&patch.description, &current.description),
             item_id
         ],
     )?;
-    get_item(conn, item_id)
+    let updated = get_item(conn, item_id)?;
+    sync_linked_results(conn, item_id, &current, &updated)?;
+    Ok(updated)
+}
+
+/// 字典项目变更后，同步更新已确认的正式结果中与字典定义关联的字段。
+///
+/// 仅同步本次实际发生变化的字段，避免覆盖历史数据中未受影响的识别值。
+/// 参考范围变化时同时重算异常判定，保证趋势统计与异常清单口径一致。
+fn sync_linked_results(
+    conn: &Connection,
+    item_id: &str,
+    old: &ExamItem,
+    new: &ExamItem,
+) -> AppResult<()> {
+    let unit_changed = old.default_unit != new.default_unit;
+    let ref_changed = old.default_reference_text != new.default_reference_text
+        || old.default_reference_min != new.default_reference_min
+        || old.default_reference_max != new.default_reference_max;
+    if !unit_changed && !ref_changed {
+        return Ok(());
+    }
+
+    let rows: Vec<(String, Option<f64>, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT id, result_value, result_text FROM examination_result WHERE item_id = ?1",
+        )?;
+        let mapped = stmt.query_map([item_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, Option<f64>>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        let mut collected = Vec::new();
+        for row in mapped {
+            collected.push(row?);
+        }
+        collected
+    };
+    if rows.is_empty() {
+        return Ok(());
+    }
+
+    let now = utils::now_ms();
+    for (result_id, result_value, result_text) in rows {
+        if unit_changed && !ref_changed {
+            conn.execute(
+                "UPDATE examination_result SET unit = ?1, updated_at = ?2 WHERE id = ?3",
+                params![new.default_unit, now, result_id],
+            )?;
+        } else if ref_changed {
+            let status = utils::classify_abnormal(
+                result_value,
+                new.default_reference_min,
+                new.default_reference_max,
+                &result_text,
+            );
+            if unit_changed {
+                conn.execute(
+                    "UPDATE examination_result SET unit = ?1, reference_min = ?2,
+                        reference_max = ?3, reference_text = ?4, abnormal_status = ?5,
+                        updated_at = ?6 WHERE id = ?7",
+                    params![
+                        new.default_unit,
+                        new.default_reference_min,
+                        new.default_reference_max,
+                        new.default_reference_text,
+                        status,
+                        now,
+                        result_id
+                    ],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE examination_result SET reference_min = ?1, reference_max = ?2,
+                        reference_text = ?3, abnormal_status = ?4, updated_at = ?5 WHERE id = ?6",
+                    params![
+                        new.default_reference_min,
+                        new.default_reference_max,
+                        new.default_reference_text,
+                        status,
+                        now,
+                        result_id
+                    ],
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 删除字典项目。
@@ -406,35 +497,81 @@ pub fn delete_item(conn: &Connection, item_id: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// 编辑字典分类名称。
-pub fn update_category(conn: &Connection, category_id: &str, name: &str) -> AppResult<ExamCategory> {
-    let trimmed = name.trim();
+/// 新增字典分类（可作为大分类或子分类）。
+pub fn create_category(conn: &Connection, input: &ExamCategoryInput) -> AppResult<ExamCategory> {
+    let name = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::validation("分类名称不能为空。"));
+    }
+    if duplicate_category_name(conn, name, None)? {
+        return Err(AppError::conflict(format!("已存在同名分类「{name}」。")));
+    }
+    let parent_id = input.parent_id.as_deref().map(str::trim).filter(|v| !v.is_empty());
+    if let Some(pid) = parent_id {
+        category_exists(conn, pid)?;
+    }
+    let id = format!("cat_{}", utils::new_id());
+    conn.execute(
+        "INSERT INTO examination_category (id, name, parent_id, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            id,
+            name,
+            parent_id,
+            input.sort_order.unwrap_or(0),
+            utils::now_ms()
+        ],
+    )?;
+    categories(conn)?
+        .into_iter()
+        .find(|c| c.id == id)
+        .ok_or_else(|| AppError::internal("分类创建后回读失败。"))
+}
+
+/// 编辑字典分类：支持改名、调整上级分类与排序。
+pub fn update_category(
+    conn: &Connection,
+    category_id: &str,
+    input: &ExamCategoryUpdate,
+) -> AppResult<ExamCategory> {
+    let trimmed = input.name.trim();
     if trimmed.is_empty() {
         return Err(AppError::validation("分类名称不能为空。"));
     }
-    let exists: Option<String> = conn
+    let current_order: i64 = conn
         .query_row(
-            "SELECT id FROM examination_category WHERE id = ?1",
+            "SELECT sort_order FROM examination_category WHERE id = ?1",
             [category_id],
             |row| row.get(0),
         )
-        .optional()?;
-    if exists.is_none() {
-        return Err(AppError::not_found("字典分类不存在或已被删除。"));
-    }
-    let duplicated: Option<String> = conn
-        .query_row(
-            "SELECT id FROM examination_category WHERE name = ?1 AND id != ?2 LIMIT 1",
-            params![trimmed, category_id],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if duplicated.is_some() {
+        .optional()?
+        .ok_or_else(|| AppError::not_found("字典分类不存在或已被删除。"))?;
+
+    if duplicate_category_name(conn, trimmed, Some(category_id))? {
         return Err(AppError::conflict(format!("已存在同名分类「{trimmed}」。")));
     }
+
+    // 编辑分类时前端提交完整表单：parent_id = None 表示移到顶层。
+    let parent_id = input
+        .parent_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(str::to_string);
+    if let Some(ref pid) = parent_id {
+        if pid == category_id {
+            return Err(AppError::validation("分类不能将自身作为上级分类。"));
+        }
+        category_exists(conn, pid)?;
+        if would_create_cycle(conn, category_id, pid)? {
+            return Err(AppError::validation("不能将分类移动到自己的子分类下。"));
+        }
+    }
+
+    let sort_order = input.sort_order.unwrap_or(current_order);
     conn.execute(
-        "UPDATE examination_category SET name = ?1 WHERE id = ?2",
-        params![trimmed, category_id],
+        "UPDATE examination_category SET name = ?1, parent_id = ?2, sort_order = ?3 WHERE id = ?4",
+        params![trimmed, parent_id, sort_order, category_id],
     )?;
     categories(conn)?
         .into_iter()
@@ -442,7 +579,46 @@ pub fn update_category(conn: &Connection, category_id: &str, name: &str) -> AppR
         .ok_or_else(|| AppError::internal("分类更新后回读失败。"))
 }
 
-/// 删除字典分类。分类下仍有项目时拒绝。
+fn duplicate_category_name(
+    conn: &Connection,
+    name: &str,
+    exclude_id: Option<&str>,
+) -> AppResult<bool> {
+    let found: Option<String> = conn
+        .query_row(
+            "SELECT id FROM examination_category
+             WHERE name = ?1 AND (?2 IS NULL OR id != ?2) LIMIT 1",
+            params![name, exclude_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(found.is_some())
+}
+
+/// 检测将 category_id 挂到 new_parent_id 下是否会形成环。
+fn would_create_cycle(conn: &Connection, category_id: &str, new_parent_id: &str) -> AppResult<bool> {
+    let mut cursor = Some(new_parent_id.to_string());
+    let mut visited = std::collections::HashSet::new();
+    while let Some(id) = cursor {
+        if id == category_id {
+            return Ok(true);
+        }
+        if !visited.insert(id.clone()) {
+            return Ok(true);
+        }
+        cursor = conn
+            .query_row(
+                "SELECT parent_id FROM examination_category WHERE id = ?1",
+                [&id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten();
+    }
+    Ok(false)
+}
+
+/// 删除字典分类。分类下仍有项目或子分类时拒绝。
 pub fn delete_category(conn: &Connection, category_id: &str) -> AppResult<()> {
     let item_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM examination_item WHERE category_id = ?1",
@@ -452,6 +628,16 @@ pub fn delete_category(conn: &Connection, category_id: &str) -> AppResult<()> {
     if item_count > 0 {
         return Err(AppError::conflict(format!(
             "该分类下还有 {item_count} 个项目，请先删除或转移到其他分类。"
+        )));
+    }
+    let child_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM examination_category WHERE parent_id = ?1",
+        [category_id],
+        |row| row.get(0),
+    )?;
+    if child_count > 0 {
+        return Err(AppError::conflict(format!(
+            "该分类下还有 {child_count} 个子分类，请先删除或转移。"
         )));
     }
     let affected = conn.execute("DELETE FROM examination_category WHERE id = ?1", [category_id])?;
@@ -484,6 +670,9 @@ mod tests {
             abbreviation: Some("TEST".to_string()),
             aliases: vec![" 别名一 ".to_string(), String::new(), "别名一".to_string()],
             default_unit: Some("g/L".to_string()),
+            default_reference_text: None,
+            default_reference_min: None,
+            default_reference_max: None,
             result_type: None,
             description: None,
         }
@@ -607,25 +796,201 @@ mod tests {
     #[test]
     fn category_update_and_delete() {
         let conn = setup();
-        let renamed = update_category(&conn, "cat_other", "特殊检查").unwrap();
+        let renamed = update_category(
+            &conn,
+            "cat_other",
+            &ExamCategoryUpdate {
+                name: "特殊检查".to_string(),
+                parent_id: None,
+                sort_order: None,
+            },
+        )
+        .unwrap();
         assert_eq!(renamed.name, "特殊检查");
 
         // 分类下有项目时禁止删除。
         let err = delete_category(&conn, "cat_cbc").unwrap_err();
         assert!(err.message.contains("个项目"));
 
-        // 空分类（改名后的 cat_other 没有项目）可删除。
-        assert!(delete_category(&conn, "cat_other").is_ok());
+        // 空分类可删除（cat_other 已挂通用项目，改用新建的空分类验证）。
+        let empty = create_category(
+            &conn,
+            &ExamCategoryInput {
+                name: "临时空分类".to_string(),
+                parent_id: None,
+                sort_order: Some(99),
+            },
+        )
+        .unwrap();
+        assert!(delete_category(&conn, &empty.id).is_ok());
         let names: Vec<String> = {
             let mut stmt = conn.prepare("SELECT name FROM examination_category ORDER BY sort_order").unwrap();
             let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
             rows.filter_map(|r| r.ok()).collect()
         };
-        assert!(!names.contains(&"特殊检查".to_string()));
+        assert!(!names.contains(&"临时空分类".to_string()));
+        assert!(names.contains(&"特殊检查".to_string()));
 
         // 分类名重复校验。
-        let err = update_category(&conn, "cat_cbc", "尿常规").unwrap_err();
+        let err = update_category(
+            &conn,
+            "cat_cbc",
+            &ExamCategoryUpdate {
+                name: "尿常规".to_string(),
+                parent_id: None,
+                sort_order: None,
+            },
+        )
+        .unwrap_err();
         assert!(err.message.contains("同名分类"));
+    }
+
+    #[test]
+    fn category_hierarchy_create_reparent_and_delete() {
+        let conn = setup();
+        let big = create_category(
+            &conn,
+            &ExamCategoryInput {
+                name: "gens testing".to_string(),
+                parent_id: None,
+                sort_order: Some(95),
+            },
+        )
+        .unwrap();
+        assert_eq!(big.parent_id, None);
+
+        let sub = create_category(
+            &conn,
+            &ExamCategoryInput {
+                name: "gens subtest".to_string(),
+                parent_id: Some(big.id.clone()),
+                sort_order: Some(96),
+            },
+        )
+        .unwrap();
+        assert_eq!(sub.parent_id.as_deref(), Some(big.id.as_str()));
+
+        // 有子分类时禁止删除大分类。
+        let err = delete_category(&conn, &big.id).unwrap_err();
+        assert!(err.message.contains("子分类"));
+
+        // 环检测：不能把大分类挂到自己的子分类下。
+        let err = update_category(
+            &conn,
+            &big.id,
+            &ExamCategoryUpdate {
+                name: big.name.clone(),
+                parent_id: Some(sub.id.clone()),
+                sort_order: None,
+            },
+        )
+        .unwrap_err();
+        assert!(err.message.contains("子分类"));
+
+        // 子分类移出后，大分类可删除。
+        update_category(
+            &conn,
+            &sub.id,
+            &ExamCategoryUpdate {
+                name: sub.name.clone(),
+                parent_id: None,
+                sort_order: None,
+            },
+        )
+        .unwrap();
+        assert!(delete_category(&conn, &big.id).is_ok());
+    }
+
+    #[test]
+    fn update_item_syncs_linked_formal_results() {
+        let conn = setup();
+        conn.execute(
+            "INSERT INTO family_member (id, name, gender, created_at, updated_at)
+             VALUES ('m1', '测试', 'unknown', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO medical_report (id, member_id, report_name, import_status, review_status, created_at, updated_at)
+             VALUES ('r1', 'm1', '肝功能', 'completed', 'confirmed', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO examination_result
+             (id, member_id, report_id, item_id, original_item_name, result_value, result_text,
+              unit, reference_min, reference_max, reference_text, abnormal_status, review_status, created_at, updated_at)
+             VALUES ('e1', 'm1', 'r1', 'item_ALT', 'ALT', '60.0', '60', '旧单位', 0, 40, '0-40', 'high', 'confirmed', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+        // 只改单位：参考范围保持历史识别值，不覆盖。
+        update_item(
+            &conn,
+            "item_ALT",
+            &ExamItemPatch {
+                default_unit: Some("U/mL".to_string()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let row: (Option<String>, Option<String>) = conn
+            .query_row(
+                "SELECT unit, reference_text FROM examination_result WHERE id = 'e1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(row.0.as_deref(), Some("U/mL"));
+        assert_eq!(row.1.as_deref(), Some("0-40"));
+
+        // 改参考范围：同步字典范围并重算异常判定，同时单位一并带上字典新值。
+        update_item(
+            &conn,
+            "item_ALT",
+            &ExamItemPatch {
+                default_unit: Some("U/L".to_string()),
+                default_reference_text: Some("7-45".to_string()),
+                default_reference_min: Some(7.0),
+                default_reference_max: Some(45.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let row: (Option<String>, Option<String>, Option<f64>, Option<f64>, String) = conn
+            .query_row(
+                "SELECT unit, reference_text, reference_min, reference_max, abnormal_status
+                 FROM examination_result WHERE id = 'e1'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        assert_eq!(row.0.as_deref(), Some("U/L"));
+        assert_eq!(row.1.as_deref(), Some("7-45"));
+        assert_eq!(row.2, Some(7.0));
+        assert_eq!(row.3, Some(45.0));
+        assert_eq!(row.4, "high");
+    }
+
+    #[test]
+    fn generic_items_seeded_with_reference_and_unit() {
+        let conn = setup();
+        let img = get_item(&conn, "item_img_exam").unwrap();
+        assert_eq!(img.standard_name, "影像检查");
+        assert_eq!(img.result_type, "qualitative");
+
+        let alt = get_item(&conn, "item_ALT").unwrap();
+        assert_eq!(alt.default_unit.as_deref(), Some("U/L"));
+        assert_eq!(alt.default_reference_text.as_deref(), Some("9-50"));
+        assert_eq!(alt.default_reference_min, Some(9.0));
+        assert_eq!(alt.default_reference_max, Some(50.0));
+
+        let cats = categories(&conn).unwrap();
+        assert!(cats.iter().any(|c| c.id == "cat_group_lab" && c.parent_id.is_none()));
+        assert!(cats
+            .iter()
+            .any(|c| c.id == "cat_cbc" && c.parent_id.as_deref() == Some("cat_group_lab")));
     }
 
     #[test]

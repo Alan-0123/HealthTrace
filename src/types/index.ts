@@ -312,8 +312,24 @@ export interface ConfirmOutcome {
 export interface ExamCategory {
   id: string;
   name: string;
+  /** 上级分类 ID；为空表示大分类（顶层）。 */
+  parentId: string | null;
   sortOrder: number;
   itemCount: number;
+}
+
+/** 新增字典分类输入。 */
+export interface ExamCategoryInput {
+  name: string;
+  parentId?: string | null;
+  sortOrder?: number | null;
+}
+
+/** 编辑字典分类输入（提交完整表单；parentId = null 表示移到顶层）。 */
+export interface ExamCategoryUpdate {
+  name: string;
+  parentId?: string | null;
+  sortOrder?: number | null;
 }
 
 export interface ExamItem {
@@ -325,6 +341,10 @@ export interface ExamItem {
   abbreviation: string | null;
   aliases: string[];
   defaultUnit: string | null;
+  /** 字典默认参考范围原文（如 "9-50"、"阴性(-)"）。 */
+  defaultReferenceText: string | null;
+  defaultReferenceMin: number | null;
+  defaultReferenceMax: number | null;
   resultType: string;
   description: string | null;
 }
@@ -337,6 +357,9 @@ export interface ExamItemInput {
   abbreviation?: string | null;
   aliases?: string[];
   defaultUnit?: string | null;
+  defaultReferenceText?: string | null;
+  defaultReferenceMin?: number | null;
+  defaultReferenceMax?: number | null;
   resultType?: string | null;
   description?: string | null;
 }
@@ -349,13 +372,11 @@ export interface ExamItemPatch {
   abbreviation?: string | null;
   aliases?: string[] | null;
   defaultUnit?: string | null;
+  defaultReferenceText?: string | null;
+  defaultReferenceMin?: number | null;
+  defaultReferenceMax?: number | null;
   resultType?: string;
   description?: string | null;
-}
-
-/** 编辑字典分类输入。 */
-export interface ExamCategoryUpdate {
-  name: string;
 }
 
 export interface MonthPoint {

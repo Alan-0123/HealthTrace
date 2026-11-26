@@ -2,7 +2,9 @@
 
 use crate::database::repository::dictionary;
 use crate::errors::AppResult;
-use crate::models::{ExamCategory, ExamItem, ExamItemInput, ExamItemPatch, ExamCategoryUpdate};
+use crate::models::{
+    ExamCategory, ExamCategoryInput, ExamCategoryUpdate, ExamItem, ExamItemInput, ExamItemPatch,
+};
 use crate::state::AppState;
 use std::sync::Arc;
 use tauri::State;
@@ -44,12 +46,20 @@ pub fn delete_exam_item(state: State<'_, Arc<AppState>>, item_id: String) -> App
 }
 
 #[tauri::command]
+pub fn create_exam_category(
+    state: State<'_, Arc<AppState>>,
+    data: ExamCategoryInput,
+) -> AppResult<ExamCategory> {
+    state.with_db(|conn| dictionary::create_category(conn, &data))
+}
+
+#[tauri::command]
 pub fn update_exam_category(
     state: State<'_, Arc<AppState>>,
     category_id: String,
     data: ExamCategoryUpdate,
 ) -> AppResult<ExamCategory> {
-    state.with_db(|conn| dictionary::update_category(conn, &category_id, &data.name))
+    state.with_db(|conn| dictionary::update_category(conn, &category_id, &data))
 }
 
 #[tauri::command]

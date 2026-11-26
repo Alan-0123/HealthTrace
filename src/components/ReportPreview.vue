@@ -16,6 +16,12 @@ const props = defineProps<{
   reportId?: string | null;
   /** 待复核候选数据 ID；二选一传入 */
   candidateId?: string | null;
+  /** 复核态专用：右键菜单中可快捷添加的通用检查项目 */
+  quickItems?: Array<{ id: string; name: string }>;
+}>();
+
+const emit = defineEmits<{
+  (e: 'quick-add', payload: { id: string; name: string; pageNo: number }): void;
 }>();
 
 const MIN_ZOOM = 0.25;
@@ -316,6 +322,11 @@ function onContextMenu(event: MouseEvent): void {
   };
 }
 
+function onQuickAdd(item: { id: string; name: string }): void {
+  closeContextMenu();
+  emit('quick-add', { ...item, pageNo: pageNo.value });
+}
+
 async function saveOriginalFile(): Promise<void> {
   closeContextMenu();
   if (!canInteract.value || !sourceBase64.value) {
@@ -535,7 +546,7 @@ defineExpose({ reload: load });
 
     <div class="foot">
       <SvgIcon name="info" :size="13" color="#8492A6" />
-      滚轮缩放 · 拖拽移动 · 双击适应窗口 · 右键另存原件。缩放仅作用于显示层，原始文件内容不变。
+      滚轮缩放 · 拖拽移动 · 双击适应窗口 · 右键快捷添加项目 / 另存原件。缩放仅作用于显示层，原始文件内容不变。
     </div>
   </div>
 
@@ -549,6 +560,18 @@ defineExpose({ reload: load });
       @click.stop
       @contextmenu.prevent.stop
     >
+      <template v-if="candidateId && props.quickItems?.length">
+        <div class="menu-label">快捷添加项目（第 {{ pageNo }} 页）</div>
+        <button
+          v-for="item in props.quickItems"
+          :key="item.id"
+          type="button"
+          @click="onQuickAdd(item)"
+        >
+          {{ item.name }}
+        </button>
+        <div class="menu-sep"></div>
+      </template>
       <button type="button" :disabled="savingSource" @click="saveOriginalFile">
         另存原始{{ kind === 'pdf' ? ' PDF' : '图片' }}
       </button>
@@ -706,6 +729,19 @@ defineExpose({ reload: load });
 .context-menu button:disabled {
   color: var(--ht-text-2);
   cursor: default;
+}
+
+.menu-label {
+  padding: 5px 10px 4px;
+  font-size: 11px;
+  color: var(--ht-text-3);
+  font-weight: 600;
+}
+
+.menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--ht-border);
 }
 
 .foot {

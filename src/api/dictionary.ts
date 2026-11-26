@@ -1,5 +1,12 @@
 import { call } from './invoke';
-import type { ExamCategory, ExamItem, ExamItemInput, ExamItemPatch, ExamCategoryUpdate } from '@/types';
+import type {
+  ExamCategory,
+  ExamCategoryInput,
+  ExamCategoryUpdate,
+  ExamItem,
+  ExamItemInput,
+  ExamItemPatch,
+} from '@/types';
 
 export function getExamCategories(): Promise<ExamCategory[]> {
   return call<ExamCategory[]>('get_exam_categories');
@@ -19,6 +26,10 @@ export function updateExamItem(itemId: string, data: ExamItemPatch): Promise<Exa
 
 export function deleteExamItem(itemId: string): Promise<void> {
   return call<void>('delete_exam_item', { itemId });
+}
+
+export function createExamCategory(data: ExamCategoryInput): Promise<ExamCategory> {
+  return call<ExamCategory>('create_exam_category', { data });
 }
 
 export function updateExamCategory(categoryId: string, data: ExamCategoryUpdate): Promise<ExamCategory> {

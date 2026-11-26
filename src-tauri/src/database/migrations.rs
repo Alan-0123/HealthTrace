@@ -8,7 +8,7 @@ use crate::utils;
 use rusqlite::Connection;
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -60,6 +60,22 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         apply_v3(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (3, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if current < 4 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v4(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
             [utils::now_ms()],
         )?;
         tx.commit()?;
@@ -143,22 +159,26 @@ CREATE UNIQUE INDEX idx_report_dedup ON medical_report (member_id, file_hash) WH
 CREATE TABLE examination_category (
     id         TEXT PRIMARY KEY,
     name       TEXT NOT NULL UNIQUE,
+    parent_id  TEXT,
     sort_order INTEGER NOT NULL DEFAULT 0,
     created_at INTEGER NOT NULL
 );
 
 -- 检测项目字典（aliases 为逗号分隔的同义词）
 CREATE TABLE examination_item (
-    id           TEXT PRIMARY KEY,
-    category_id  TEXT NOT NULL,
-    standard_name TEXT NOT NULL,
-    english_name TEXT,
-    abbreviation TEXT,
-    aliases      TEXT,
-    default_unit TEXT,
-    result_type  TEXT NOT NULL DEFAULT 'numeric',
-    description  TEXT,
-    created_at   INTEGER NOT NULL,
+    id                     TEXT PRIMARY KEY,
+    category_id            TEXT NOT NULL,
+    standard_name          TEXT NOT NULL,
+    english_name           TEXT,
+    abbreviation           TEXT,
+    aliases                TEXT,
+    default_unit           TEXT,
+    default_reference_text TEXT,
+    default_reference_min  REAL,
+    default_reference_max  REAL,
+    result_type            TEXT NOT NULL DEFAULT 'numeric',
+    description            TEXT,
+    created_at             INTEGER NOT NULL,
     FOREIGN KEY (category_id) REFERENCES examination_category (id) ON DELETE RESTRICT
 );
 
@@ -475,4 +495,255 @@ fn apply_v3(conn: &Connection) -> AppResult<()> {
         }
     }
     Ok(())
+}
+
+/// v4：字典大分类维护、参考范围与单位字典化、预置通用检查项目。
+fn apply_v4(conn: &Connection) -> AppResult<()> {
+    if !column_exists(conn, "examination_category", "parent_id")? {
+        conn.execute_batch("ALTER TABLE examination_category ADD COLUMN parent_id TEXT;")?;
+    }
+    if !column_exists(conn, "examination_item", "default_reference_text")? {
+        conn.execute_batch("ALTER TABLE examination_item ADD COLUMN default_reference_text TEXT;")?;
+    }
+    if !column_exists(conn, "examination_item", "default_reference_min")? {
+        conn.execute_batch("ALTER TABLE examination_item ADD COLUMN default_reference_min REAL;")?;
+    }
+    if !column_exists(conn, "examination_item", "default_reference_max")? {
+        conn.execute_batch("ALTER TABLE examination_item ADD COLUMN default_reference_max REAL;")?;
+    }
+
+    let now = utils::now_ms();
+    // 1. 初始化预置大分类
+    let big_categories = [
+        ("cat_group_lab", "临床检验", 10),
+        ("cat_group_img", "医学影像", 20),
+        ("cat_group_path", "病理诊断", 30),
+        ("cat_group_other", "其他检查", 40),
+    ];
+    for (id, name, order) in big_categories {
+        conn.execute(
+            "INSERT OR IGNORE INTO examination_category (id, name, parent_id, sort_order, created_at)
+             VALUES (?1, ?2, NULL, ?3, ?4)",
+            rusqlite::params![id, name, order, now],
+        )?;
+    }
+
+    // 2. 映射既有分类到对应大分类
+    let lab_sub_cats = [
+        "cat_cbc", "cat_urine", "cat_liver", "cat_kidney", "cat_lipid", "cat_glucose", "cat_electrolyte"
+    ];
+    for cat_id in lab_sub_cats {
+        conn.execute(
+            "UPDATE examination_category SET parent_id = 'cat_group_lab' WHERE id = ?1 AND (parent_id IS NULL OR parent_id = '')",
+            [cat_id],
+        )?;
+    }
+    conn.execute(
+        "UPDATE examination_category SET parent_id = 'cat_group_img' WHERE id = 'cat_imaging' AND (parent_id IS NULL OR parent_id = '')",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE examination_category SET parent_id = 'cat_group_other' WHERE id = 'cat_other' AND (parent_id IS NULL OR parent_id = '')",
+        [],
+    )?;
+
+    // 3. 补充/预置通用检查项目（若不存在）
+    let generic_items: [(&str, &str, &str, &str, &str, &str, &str, Option<f64>, Option<f64>, &str); 4] = [
+        (
+            "item_img_exam",
+            "cat_imaging",
+            "影像检查",
+            "影像检查,CT平扫,CT增强,DR,X光,B超,超声检查,核磁共振,MRI",
+            "qualitative",
+            "通用影像检查（CT/DR/B超/MRI等）结果与所见",
+            "",
+            None,
+            None,
+            "",
+        ),
+        (
+            "item_path_diag",
+            "cat_other",
+            "病理诊断",
+            "病理诊断,病理检查,组织病理,细胞学诊断",
+            "qualitative",
+            "病理组织/细胞学诊断与分析",
+            "",
+            None,
+            None,
+            "",
+        ),
+        (
+            "item_exam_result",
+            "cat_other",
+            "检查结果",
+            "检查结果,检查所见,镜下所见,描述所见",
+            "qualitative",
+            "检查所见与结果描述",
+            "",
+            None,
+            None,
+            "",
+        ),
+        (
+            "item_exam_conclusion",
+            "cat_other",
+            "检查结论",
+            "检查结论,诊断提示,结论,印象,放射学表现及结论",
+            "qualitative",
+            "检查诊断提示与综合结论",
+            "",
+            None,
+            None,
+            "",
+        ),
+    ];
+    for (id, cat, name, aliases, rtype, desc, unit, rmin, rmax, rtext) in generic_items {
+        conn.execute(
+            "INSERT OR IGNORE INTO examination_item
+             (id, category_id, standard_name, english_name, abbreviation, aliases, default_unit,
+              default_reference_text, default_reference_min, default_reference_max, result_type, description, created_at)
+             VALUES (?1, ?2, ?3, NULL, NULL, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            rusqlite::params![
+                id, cat, name, aliases,
+                if unit.is_empty() { None } else { Some(unit) },
+                if rtext.is_empty() { None } else { Some(rtext) },
+                rmin, rmax, rtype,
+                if desc.is_empty() { None } else { Some(desc) },
+                now
+            ],
+        )?;
+    }
+
+    // 4. 补充常见生化、血常规、尿常规项目的默认参考范围和单位
+    let item_refs: [(&str, &str, Option<f64>, Option<f64>, &str); 33] = [
+        ("item_ALT", "U/L", Some(9.0), Some(50.0), "9-50"),
+        ("item_AST", "U/L", Some(15.0), Some(40.0), "15-40"),
+        ("item_ALB", "g/L", Some(40.0), Some(55.0), "40-55"),
+        ("item_GLB", "g/L", Some(20.0), Some(30.0), "20-30"),
+        ("item_TBIL", "μmol/L", Some(3.4), Some(17.1), "3.4-17.1"),
+        ("item_DBIL", "μmol/L", Some(0.0), Some(6.8), "0-6.8"),
+        ("item_CREA", "μmol/L", Some(57.0), Some(97.0), "57-97"),
+        ("item_BUN", "mmol/L", Some(3.1), Some(8.0), "3.1-8.0"),
+        ("item_UA", "μmol/L", Some(208.0), Some(428.0), "208-428"),
+        ("item_GLU", "mmol/L", Some(3.9), Some(6.1), "3.9-6.1"),
+        ("item_HBA1C", "%", Some(4.0), Some(6.0), "4.0-6.0"),
+        ("item_TC", "mmol/L", Some(2.8), Some(5.17), "2.80-5.17"),
+        ("item_TG", "mmol/L", Some(0.56), Some(1.70), "0.56-1.70"),
+        ("item_HDL", "mmol/L", Some(1.04), Some(1.55), "1.04-1.55"),
+        ("item_LDL", "mmol/L", Some(0.0), Some(3.37), "< 3.37"),
+        ("item_WBC", "10^9/L", Some(3.5), Some(9.5), "3.5-9.5"),
+        ("item_RBC", "10^12/L", Some(4.3), Some(5.8), "4.3-5.8"),
+        ("item_HGB", "g/L", Some(130.0), Some(175.0), "130-175"),
+        ("item_PLT", "10^9/L", Some(125.0), Some(350.0), "125-350"),
+        ("item_HCT", "%", Some(40.0), Some(50.0), "40-50"),
+        ("item_NEUT", "%", Some(40.0), Some(75.0), "40-75"),
+        ("item_LYMPH", "%", Some(20.0), Some(50.0), "20-50"),
+        ("item_MONO_PCT", "%", Some(3.0), Some(10.0), "3-10"),
+        ("item_EOS_PCT", "%", Some(0.4), Some(8.0), "0.4-8.0"),
+        ("item_BASO_PCT", "%", Some(0.0), Some(1.0), "0-1.0"),
+        ("item_U_PH", "", Some(5.0), Some(8.0), "5.0-8.0"),
+        ("item_U_SG", "", Some(1.005), Some(1.030), "1.005-1.030"),
+        ("item_U_PRO", "", None, None, "阴性(-)"),
+        ("item_U_GLU", "", None, None, "阴性(-)"),
+        ("item_U_BLD", "", None, None, "阴性(-)"),
+        ("item_U_LEU", "", None, None, "阴性(-)"),
+        ("item_U_NIT", "", None, None, "阴性(-)"),
+        ("item_U_KET", "", None, None, "阴性(-)"),
+    ];
+
+    for (item_id, unit, min, max, text) in item_refs {
+        conn.execute(
+            "UPDATE examination_item SET
+                default_unit = CASE WHEN default_unit IS NULL OR default_unit = '' THEN ?1 ELSE default_unit END,
+                default_reference_min = COALESCE(default_reference_min, ?2),
+                default_reference_max = COALESCE(default_reference_max, ?3),
+                default_reference_text = COALESCE(default_reference_text, ?4)
+             WHERE id = ?5",
+            rusqlite::params![
+                if unit.is_empty() { None } else { Some(unit) },
+                min, max, text, item_id
+            ],
+        )?;
+    }
+
+    Ok(())
+}
+
+fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let name: String = row.get(1)?;
+        if name.eq_ignore_ascii_case(column) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 模拟已有 v3 数据库升级：新列需要补齐，用户自定义分类/项目不得丢失。
+    #[test]
+    fn migrate_v3_to_v4_preserves_user_dictionary_data() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL
+             );
+             INSERT INTO schema_migrations VALUES (1, 1), (2, 1), (3, 1);
+             CREATE TABLE examination_category (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE,
+                sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+             );
+             CREATE TABLE examination_item (
+                id TEXT PRIMARY KEY, category_id TEXT NOT NULL, standard_name TEXT NOT NULL,
+                english_name TEXT, abbreviation TEXT, aliases TEXT, default_unit TEXT,
+                result_type TEXT NOT NULL DEFAULT 'numeric', description TEXT,
+                created_at INTEGER NOT NULL
+             );
+             INSERT INTO examination_category VALUES ('cat_custom', '自定义分类', 5, 1);
+             INSERT INTO examination_item
+               (id, category_id, standard_name, default_unit, result_type, created_at)
+             VALUES ('item_custom', 'cat_custom', '自定义项目', 'mg/L', 'numeric', 1);",
+        )
+        .unwrap();
+
+        let version = migrate(&conn).unwrap();
+        assert_eq!(version, 4);
+
+        let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
+            .query_row(
+                "SELECT standard_name, default_unit, default_reference_text, default_reference_min
+                 FROM examination_item WHERE id = 'item_custom'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(custom.0, "自定义项目");
+        assert_eq!(custom.1.as_deref(), Some("mg/L"));
+        assert_eq!(custom.2, None);
+        assert_eq!(custom.3, None);
+
+        let parent: Option<String> = conn
+            .query_row(
+                "SELECT parent_id FROM examination_category WHERE id = 'cat_custom'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(parent, None);
+
+        let big: String = conn
+            .query_row(
+                "SELECT name FROM examination_category WHERE id = 'cat_group_lab'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(big, "临床检验");
+    }
 }

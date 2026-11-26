@@ -406,8 +406,27 @@ pub struct ConfirmOutcome {
 pub struct ExamCategory {
     pub id: String,
     pub name: String,
+    pub parent_id: Option<String>,
     pub sort_order: i64,
     pub item_count: i64,
+}
+
+/// 新增字典分类输入。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExamCategoryInput {
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub sort_order: Option<i64>,
+}
+
+/// 编辑字典分类输入。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExamCategoryUpdate {
+    pub name: String,
+    pub parent_id: Option<String>,
+    pub sort_order: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -421,6 +440,9 @@ pub struct ExamItem {
     pub abbreviation: Option<String>,
     pub aliases: Vec<String>,
     pub default_unit: Option<String>,
+    pub default_reference_text: Option<String>,
+    pub default_reference_min: Option<f64>,
+    pub default_reference_max: Option<f64>,
     pub result_type: String,
     pub description: Option<String>,
 }
@@ -436,6 +458,9 @@ pub struct ExamItemInput {
     #[serde(default)]
     pub aliases: Vec<String>,
     pub default_unit: Option<String>,
+    pub default_reference_text: Option<String>,
+    pub default_reference_min: Option<f64>,
+    pub default_reference_max: Option<f64>,
     pub result_type: Option<String>,
     pub description: Option<String>,
 }
@@ -450,15 +475,11 @@ pub struct ExamItemPatch {
     pub abbreviation: Option<String>,
     pub aliases: Option<Vec<String>>,
     pub default_unit: Option<String>,
+    pub default_reference_text: Option<String>,
+    pub default_reference_min: Option<f64>,
+    pub default_reference_max: Option<f64>,
     pub result_type: Option<String>,
     pub description: Option<String>,
-}
-
-/// 编辑字典分类输入（当前仅支持改名）。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExamCategoryUpdate {
-    pub name: String,
 }
 
 /* -------------------------------- 统计与分析 ------------------------------- */

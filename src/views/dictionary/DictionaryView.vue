@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
 import PanelCard from '@/components/PanelCard.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
@@ -15,6 +15,8 @@ const loading = computed(() => dictStore.loading);
 const selectedCategoryId = ref<string>('');
 const keyword = ref('');
 
+/* ------------------------------ 项目表单 ------------------------------ */
+
 const dialogVisible = ref(false);
 const editingId = ref<string>('');
 const saving = ref(false);
@@ -26,13 +28,42 @@ const form = reactive({
   abbreviation: '',
   aliases: '',
   defaultUnit: '',
+  defaultReferenceText: '',
+  defaultReferenceMin: null as number | null,
+  defaultReferenceMax: null as number | null,
   resultType: 'numeric',
   description: '',
 });
 
-const categoryRenameVisible = ref(false);
-const categoryRenameId = ref('');
-const categoryRenameName = ref('');
+/* ------------------------------ 分类表单 ------------------------------ */
+
+type CategoryDialogMode = 'create-big' | 'create-sub' | 'edit';
+const categoryDialogVisible = ref(false);
+const categoryDialogMode = ref<CategoryDialogMode>('create-big');
+const categoryEditingId = ref('');
+const categoryForm = reactive({
+  name: '',
+  parentId: '',
+  sortOrder: 0,
+});
+
+type CategoryNode = ExamCategory & { children: ExamCategory[] };
+
+/** 大分类 + 子分类的两级树。 */
+const categoryTree = computed<CategoryNode[]>(() => {
+  const roots = categories.value
+    .filter((c) => !c.parentId)
+    .map((c) => ({ ...c, children: [] as ExamCategory[] }));
+  const byId = new Map(roots.map((c) => [c.id, c]));
+  for (const cat of categories.value) {
+    if (!cat.parentId) continue;
+    const parent = byId.get(cat.parentId);
+    if (parent) parent.children.push(cat);
+    else roots.push({ ...cat, children: [] });
+  }
+  for (const node of roots) node.children.sort((a, b) => a.sortOrder - b.sortOrder);
+  return roots.sort((a, b) => a.sortOrder - b.sortOrder);
+});
 
 const filteredItems = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
@@ -51,6 +82,34 @@ const filteredItems = computed(() => {
 const editingCategoryName = computed(
   () => categories.value.find((c) => c.id === selectedCategoryId.value)?.name ?? '',
 );
+
+/* ------------------------------ 分类手风琴 ------------------------------ */
+
+/** 当前展开的大分类 ID；空表示全部收起。单开模式：展开一个会收起其他。 */
+const expandedCategoryId = ref<string>('');
+
+/** 首次拿到分类数据时默认展开第一个含子分类的大分类（仅初始化一次）。 */
+let accordionInitialized = false;
+watch(categoryTree, (tree) => {
+  if (accordionInitialized || !tree.length || expandedCategoryId.value) return;
+  const first = tree.find((c) => c.children.length > 0);
+  if (first) {
+    expandedCategoryId.value = first.id;
+    accordionInitialized = true;
+  }
+});
+
+function toggleCategory(node: CategoryNode): void {
+  // 点击标题：手风琴切换 + 保持原有选中筛选逻辑。
+  expandedCategoryId.value = expandedCategoryId.value === node.id ? '' : node.id;
+  selectedCategoryId.value = node.id;
+}
+
+function onSubCategoryClick(node: CategoryNode, subId: string): void {
+  // 选中子分类时确保其父级处于展开状态（若父级被收起）。
+  if (expandedCategoryId.value !== node.id) expandedCategoryId.value = node.id;
+  selectedCategoryId.value = subId;
+}
 
 async function load(): Promise<void> {
   try {
@@ -76,12 +135,19 @@ function categoryCount(categoryId: string): number {
 function openCreate(): void {
   editingId.value = '';
   Object.assign(form, {
-    categoryId: selectedCategoryId.value || categories.value[0]?.id || '',
+    categoryId:
+      selectedCategoryId.value ||
+      categoryTree.value.find((c) => c.children.length > 0)?.children[0]?.id ||
+      categoryTree.value.find((c) => c.children.length === 0)?.id ||
+      '',
     standardName: '',
     englishName: '',
     abbreviation: '',
     aliases: '',
     defaultUnit: '',
+    defaultReferenceText: '',
+    defaultReferenceMin: null,
+    defaultReferenceMax: null,
     resultType: 'numeric',
     description: '',
   });
@@ -97,6 +163,9 @@ function openEdit(item: ExamItem): void {
     abbreviation: item.abbreviation ?? '',
     aliases: item.aliases.join('，'),
     defaultUnit: item.defaultUnit ?? '',
+    defaultReferenceText: item.defaultReferenceText ?? '',
+    defaultReferenceMin: item.defaultReferenceMin,
+    defaultReferenceMax: item.defaultReferenceMax,
     resultType: item.resultType,
     description: item.description ?? '',
   });
@@ -118,6 +187,11 @@ async function submitDialog(): Promise<void> {
       .split(/[，,]/)
       .map((s) => s.trim())
       .filter(Boolean);
+    const reference = {
+      defaultReferenceText: form.defaultReferenceText.trim() || null,
+      defaultReferenceMin: form.defaultReferenceMin,
+      defaultReferenceMax: form.defaultReferenceMax,
+    };
     if (editingId.value) {
       await dictStore.updateItem(editingId.value, {
         categoryId: form.categoryId,
@@ -126,10 +200,11 @@ async function submitDialog(): Promise<void> {
         abbreviation: form.abbreviation.trim(),
         aliases,
         defaultUnit: form.defaultUnit.trim(),
+        ...reference,
         resultType: form.resultType,
         description: form.description.trim(),
       });
-      notifySuccess('字典项目已更新，复核页将同步显示最新内容。');
+      notifySuccess('字典项目已更新，复核页与已确认结果将同步最新定义。');
     } else {
       await dictStore.createItem({
         categoryId: form.categoryId,
@@ -138,6 +213,7 @@ async function submitDialog(): Promise<void> {
         abbreviation: form.abbreviation.trim() || null,
         aliases,
         defaultUnit: form.defaultUnit.trim() || null,
+        ...reference,
         resultType: form.resultType,
         description: form.description.trim() || null,
       });
@@ -169,26 +245,62 @@ async function removeItem(item: ExamItem): Promise<void> {
   }
 }
 
-/* ------------------------------ 分类改名 / 删除 ------------------------------ */
+/* ------------------------------ 分类层级维护 ------------------------------ */
 
-function openCategoryRename(category: ExamCategory): void {
-  categoryRenameId.value = category.id;
-  categoryRenameName.value = category.name;
-  categoryRenameVisible.value = true;
+const categoryDialogTitle = computed(() => {
+  switch (categoryDialogMode.value) {
+    case 'create-big': return '新增大分类';
+    case 'create-sub': return '新增子分类';
+    default: return '编辑分类';
+  }
+});
+
+function openCreateBigCategory(): void {
+  categoryDialogMode.value = 'create-big';
+  categoryEditingId.value = '';
+  Object.assign(categoryForm, { name: '', parentId: '', sortOrder: categories.value.length * 10 + 10 });
+  categoryDialogVisible.value = true;
 }
 
-async function submitCategoryRename(): Promise<void> {
-  if (!categoryRenameName.value.trim()) {
+function openCreateSubCategory(parent: CategoryNode): void {
+  categoryDialogMode.value = 'create-sub';
+  categoryEditingId.value = '';
+  Object.assign(categoryForm, { name: '', parentId: parent.id, sortOrder: parent.children.length * 10 + 10 });
+  categoryDialogVisible.value = true;
+}
+
+function openEditCategory(category: ExamCategory): void {
+  categoryDialogMode.value = 'edit';
+  categoryEditingId.value = category.id;
+  Object.assign(categoryForm, {
+    name: category.name,
+    parentId: category.parentId ?? '',
+    sortOrder: category.sortOrder,
+  });
+  categoryDialogVisible.value = true;
+}
+
+async function submitCategoryDialog(): Promise<void> {
+  const name = categoryForm.name.trim();
+  if (!name) {
     notifyError(new Error('分类名称不能为空。'));
     return;
   }
   saving.value = true;
   try {
-    await dictStore.renameCategory(categoryRenameId.value, {
-      name: categoryRenameName.value.trim(),
-    });
-    categoryRenameVisible.value = false;
-    notifySuccess('分类已改名。');
+    const payload = {
+      name,
+      parentId: categoryForm.parentId.trim() || null,
+      sortOrder: categoryForm.sortOrder,
+    };
+    if (categoryDialogMode.value === 'edit') {
+      await dictStore.updateCategory(categoryEditingId.value, payload);
+      notifySuccess('分类已更新。');
+    } else {
+      await dictStore.createCategory(payload);
+      notifySuccess(categoryDialogMode.value === 'create-big' ? '大分类已新增。' : '子分类已新增。');
+    }
+    categoryDialogVisible.value = false;
   } catch (err) {
     notifyError(err);
   } finally {
@@ -196,13 +308,19 @@ async function submitCategoryRename(): Promise<void> {
   }
 }
 
-async function removeCategory(category: ExamCategory): Promise<void> {
-  if (category.itemCount > 0) {
-    notifyError(new Error(`「${category.name}」下还有 ${category.itemCount} 个项目，请先删除或转移。`));
+async function removeCategory(category: ExamCategory & { children?: ExamCategory[] }): Promise<void> {
+  const used = categoryCount(category.id);
+  if (used > 0) {
+    notifyError(new Error(`「${category.name}」下还有 ${used} 个项目，请先删除或转移。`));
+    return;
+  }
+  const childCount = category.children?.length ?? 0;
+  if (childCount > 0) {
+    notifyError(new Error(`「${category.name}」下还有 ${childCount} 个子分类，请先删除或转移。`));
     return;
   }
   try {
-    await ElMessageBox.confirm(`确认删除空分类「${category.name}」？`, '删除分类', {
+    await ElMessageBox.confirm(`确认删除分类「${category.name}」？`, '删除分类', {
       confirmButtonText: '删除',
       cancelButtonText: '取消',
       type: 'warning',
@@ -212,6 +330,7 @@ async function removeCategory(category: ExamCategory): Promise<void> {
   }
   try {
     await dictStore.removeCategory(category.id);
+    if (selectedCategoryId.value === category.id) selectedCategoryId.value = '';
     notifySuccess('分类已删除。');
   } catch (err) {
     notifyError(err);
@@ -220,6 +339,14 @@ async function removeCategory(category: ExamCategory): Promise<void> {
 
 function resultTypeLabel(value: string): string {
   return value === 'qualitative' ? '定性' : '数值';
+}
+
+function referenceLabel(item: ExamItem): string {
+  if (item.defaultReferenceText) return item.defaultReferenceText;
+  if (item.defaultReferenceMin !== null && item.defaultReferenceMax !== null) {
+    return `${item.defaultReferenceMin} - ${item.defaultReferenceMax}`;
+  }
+  return '—';
 }
 
 onMounted(load);
@@ -231,7 +358,7 @@ onMounted(load);
       <div>
         <h1 class="ht-page-title">检查字典</h1>
         <p class="ht-page-desc">
-          检测项目的标准名、别名与单位对照表；导入识别、补充项目、趋势统计均以此为准。
+          检测项目的标准名、别名、单位与参考范围对照表；导入识别、补充项目、趋势统计均以此为准。
         </p>
       </div>
       <el-button type="primary" @click="openCreate">
@@ -241,6 +368,11 @@ onMounted(load);
 
     <div class="dict-body">
       <PanelCard title="分类" class="category-card">
+        <template #extra>
+          <el-icon class="cat-add" title="新增大分类" @click="openCreateBigCategory">
+            <SvgIcon name="plus" :size="14" />
+          </el-icon>
+        </template>
         <div
           class="category-row"
           :class="{ active: selectedCategoryId === '' }"
@@ -249,28 +381,67 @@ onMounted(load);
           <span>全部项目</span>
           <span class="count">{{ categoryCount('') }}</span>
         </div>
-        <div
-          v-for="cat in categories"
-          :key="cat.id"
-          class="category-row"
-          :class="{ active: selectedCategoryId === cat.id }"
-          @click="selectedCategoryId = cat.id"
-        >
-          <span class="cat-name">{{ cat.name }}</span>
-          <span class="cat-actions">
-            <span class="count">{{ categoryCount(cat.id) }}</span>
-            <el-icon class="cat-btn" title="改名" @click.stop="openCategoryRename(cat)">
-              <SvgIcon name="edit" :size="13" />
+        <div v-for="node in categoryTree" :key="node.id" class="category-group">
+          <div
+            class="category-row group-row"
+            :class="{
+              active: selectedCategoryId === node.id,
+              expanded: expandedCategoryId === node.id,
+            }"
+            role="button"
+            :aria-expanded="expandedCategoryId === node.id"
+            :title="expandedCategoryId === node.id ? '点击收起' : '点击展开'"
+            @click="toggleCategory(node)"
+          >
+            <el-icon class="chevron" :class="{ 'is-open': expandedCategoryId === node.id }">
+              <SvgIcon name="chevron-down" :size="14" />
             </el-icon>
-            <el-icon
-              class="cat-btn"
-              :class="{ disabled: categoryCount(cat.id) > 0 }"
-              title="删除（仅空分类）"
-              @click.stop="removeCategory(cat)"
-            >
-              <SvgIcon name="trash" :size="13" />
-            </el-icon>
-          </span>
+            <span class="cat-name group-name">{{ node.name }}</span>
+            <span class="cat-actions">
+              <el-icon class="cat-btn" title="新增子分类" @click.stop="openCreateSubCategory(node)">
+                <SvgIcon name="plus" :size="13" />
+              </el-icon>
+              <el-icon class="cat-btn" title="编辑" @click.stop="openEditCategory(node)">
+                <SvgIcon name="edit" :size="13" />
+              </el-icon>
+              <el-icon
+                class="cat-btn"
+                :class="{ disabled: node.children.length > 0 || categoryCount(node.id) > 0 }"
+                title="删除（仅空分类）"
+                @click.stop="removeCategory(node)"
+              >
+                <SvgIcon name="trash" :size="13" />
+              </el-icon>
+            </span>
+          </div>
+          <div class="accordion-panel" :class="{ 'is-open': expandedCategoryId === node.id }">
+            <div class="accordion-panel-inner">
+              <div
+                v-for="sub in node.children"
+                :key="sub.id"
+                class="category-row sub-row"
+                :class="{ active: selectedCategoryId === sub.id }"
+                @click="onSubCategoryClick(node, sub.id)"
+              >
+                <span class="cat-name">{{ sub.name }}</span>
+                <span class="cat-actions">
+                  <span class="count">{{ categoryCount(sub.id) }}</span>
+                  <el-icon class="cat-btn" title="编辑" @click.stop="openEditCategory(sub)">
+                    <SvgIcon name="edit" :size="13" />
+                  </el-icon>
+                  <el-icon
+                    class="cat-btn"
+                    :class="{ disabled: categoryCount(sub.id) > 0 }"
+                    title="删除（仅空分类）"
+                    @click.stop="removeCategory(sub)"
+                  >
+                    <SvgIcon name="trash" :size="13" />
+                  </el-icon>
+                </span>
+              </div>
+              <div v-if="!node.children.length" class="accordion-empty">暂无子分类</div>
+            </div>
+          </div>
         </div>
       </PanelCard>
 
@@ -291,21 +462,24 @@ onMounted(load);
         </div>
 
         <el-table :data="filteredItems" size="small" v-loading="loading" max-height="560">
-          <el-table-column prop="standardName" label="标准名" min-width="140" show-overflow-tooltip />
-          <el-table-column prop="abbreviation" label="缩写" width="90" show-overflow-tooltip />
-          <el-table-column label="别名" min-width="160" show-overflow-tooltip>
+          <el-table-column prop="standardName" label="标准名" min-width="130" show-overflow-tooltip />
+          <el-table-column prop="abbreviation" label="缩写" width="84" show-overflow-tooltip />
+          <el-table-column label="别名" min-width="130" show-overflow-tooltip>
             <template #default="{ row }">
               {{ row.aliases.length ? row.aliases.join('，') : '—' }}
             </template>
           </el-table-column>
-          <el-table-column label="默认单位" width="100">
+          <el-table-column label="单位" width="80">
             <template #default="{ row }">{{ row.defaultUnit || '—' }}</template>
           </el-table-column>
-          <el-table-column label="类型" width="70">
+          <el-table-column label="参考范围" width="120" show-overflow-tooltip>
+            <template #default="{ row }">{{ referenceLabel(row) }}</template>
+          </el-table-column>
+          <el-table-column label="类型" width="64">
             <template #default="{ row }">{{ resultTypeLabel(row.resultType) }}</template>
           </el-table-column>
-          <el-table-column prop="categoryName" label="分类" width="100" />
-          <el-table-column label="操作" width="110" fixed="right">
+          <el-table-column prop="categoryName" label="分类" width="96" />
+          <el-table-column label="操作" width="104" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
               <el-button link type="danger" size="small" @click="removeItem(row)">删除</el-button>
@@ -319,21 +493,28 @@ onMounted(load);
     <el-dialog
       v-model="dialogVisible"
       :title="editingId ? '编辑字典项目' : '新增字典项目'"
-      width="520px"
+      width="560px"
       destroy-on-close
     >
-      <el-form label-width="88px">
+      <el-form label-width="100px">
         <el-form-item label="标准名" required>
           <el-input v-model="form.standardName" maxlength="40" placeholder="如：谷丙转氨酶" />
         </el-form-item>
         <el-form-item label="所属分类" required>
           <el-select v-model="form.categoryId" style="width: 100%">
-            <el-option
-              v-for="cat in categories"
-              :key="cat.id"
-              :value="cat.id"
-              :label="cat.name"
-            />
+            <el-option-group
+              v-for="node in categoryTree"
+              :key="node.id"
+              :label="node.name"
+            >
+              <el-option :value="node.id" :label="node.name + '（大分类）'" />
+              <el-option
+                v-for="sub in node.children"
+                :key="sub.id"
+                :value="sub.id"
+                :label="'　' + sub.name"
+              />
+            </el-option-group>
           </el-select>
         </el-form-item>
         <el-form-item label="英文名">
@@ -343,13 +524,20 @@ onMounted(load);
           <el-input v-model="form.abbreviation" maxlength="20" placeholder="如：ALT" />
         </el-form-item>
         <el-form-item label="别名">
-          <el-input
-            v-model="form.aliases"
-            placeholder="用逗号分隔，如：丙氨酸氨基转移酶,GPT"
-          />
+          <el-input v-model="form.aliases" placeholder="用逗号分隔，如：丙氨酸氨基转移酶,GPT" />
         </el-form-item>
         <el-form-item label="默认单位">
           <el-input v-model="form.defaultUnit" maxlength="20" placeholder="如：U/L" />
+        </el-form-item>
+        <el-form-item label="参考范围">
+          <el-input v-model="form.defaultReferenceText" maxlength="60" placeholder="如：9-50、阴性(-)" />
+        </el-form-item>
+        <el-form-item label="参考下限/上限">
+          <div class="ref-range">
+            <el-input-number v-model="form.defaultReferenceMin" :precision="3" :step="0.1" placeholder="下限" style="width: 100%" />
+            <span class="ref-dash">—</span>
+            <el-input-number v-model="form.defaultReferenceMax" :precision="3" :step="0.1" placeholder="上限" style="width: 100%" />
+          </div>
         </el-form-item>
         <el-form-item label="结果类型">
           <el-select v-model="form.resultType" style="width: 100%">
@@ -367,15 +555,29 @@ onMounted(load);
       </template>
     </el-dialog>
 
-    <el-dialog v-model="categoryRenameVisible" title="分类改名" width="360px" destroy-on-close>
+    <el-dialog v-model="categoryDialogVisible" :title="categoryDialogTitle" width="420px" destroy-on-close>
       <el-form label-width="88px">
         <el-form-item label="分类名称" required>
-          <el-input v-model="categoryRenameName" maxlength="20" />
+          <el-input v-model="categoryForm.name" maxlength="20" />
+        </el-form-item>
+        <el-form-item label="上级分类">
+          <el-select v-model="categoryForm.parentId" clearable placeholder="不选则为大分类" style="width: 100%">
+            <el-option
+              v-for="node in categoryTree"
+              :key="node.id"
+              :value="node.id"
+              :label="node.name"
+              :disabled="categoryDialogMode === 'edit' && node.id === categoryEditingId"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="排序值">
+          <el-input-number v-model="categoryForm.sortOrder" :min="0" :max="9999" style="width: 100%" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="categoryRenameVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitCategoryRename">保存</el-button>
+        <el-button @click="categoryDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="saving" @click="submitCategoryDialog">保存</el-button>
       </template>
     </el-dialog>
   </div>
@@ -389,13 +591,18 @@ onMounted(load);
 }
 
 .category-card {
-  width: 220px;
+  width: 236px;
   flex-shrink: 0;
 }
 
 .items-card {
   flex: 1;
   min-width: 0;
+}
+
+.cat-add {
+  color: var(--ht-primary);
+  cursor: pointer;
 }
 
 .category-row {
@@ -416,6 +623,49 @@ onMounted(load);
 .category-row.active {
   background: var(--ht-primary-weak);
   color: var(--ht-primary);
+  font-weight: 600;
+}
+
+/* 手风琴：grid 高度动画，无需固定高度即可平滑展开/收起。 */
+.accordion-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 0.26s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.accordion-panel.is-open {
+  grid-template-rows: 1fr;
+}
+
+.accordion-panel-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+
+.accordion-empty {
+  padding: 8px 10px 8px 34px;
+  font-size: 12px;
+  color: var(--ht-text-3, #9ca3af);
+}
+
+.chevron {
+  flex-shrink: 0;
+  margin-right: 4px;
+  color: var(--ht-text-3, #9ca3af);
+  transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s ease;
+}
+
+.chevron.is-open {
+  transform: rotate(180deg);
+  color: var(--ht-primary);
+}
+
+.sub-row {
+  padding-left: 34px;
+  font-size: 13px;
+}
+
+.group-name {
   font-weight: 600;
 }
 
@@ -457,6 +707,17 @@ onMounted(load);
   cursor: not-allowed;
 }
 
+.ref-range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.ref-dash {
+  color: #9ca3af;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -467,5 +728,58 @@ onMounted(load);
 .hint {
   font-size: 12px;
   color: #9ca3af;
+}
+
+/* 移动端：分类卡片由固定侧栏改为全宽顶部，触摸目标增大，操作图标常驻。 */
+@media (max-width: 760px) {
+  .dict-body {
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .category-card {
+    width: 100%;
+  }
+
+  .items-card {
+    width: 100%;
+  }
+
+  .category-row {
+    min-height: 44px;
+    padding: 10px 12px;
+    font-size: 15px;
+  }
+
+  .sub-row {
+    padding-left: 38px;
+    font-size: 14px;
+  }
+
+  /* 触摸设备无 hover，操作图标始终可见。 */
+  .cat-btn {
+    visibility: visible;
+    min-width: 24px;
+    min-height: 24px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cat-actions {
+    gap: 8px;
+  }
+
+  .accordion-empty {
+    padding-left: 38px;
+  }
+
+  .toolbar {
+    flex-wrap: wrap;
+  }
+
+  .toolbar .el-input {
+    width: 100% !important;
+  }
 }
 </style>

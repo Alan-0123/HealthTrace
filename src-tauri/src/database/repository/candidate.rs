@@ -249,9 +249,6 @@ pub fn add_item(
     let id = utils::new_id();
     let now = utils::now_ms();
     let value = parse_number(&item.result_text);
-    let status = item.abnormal_status.clone().unwrap_or_else(|| {
-        utils::classify_abnormal(value, item.reference_min, item.reference_max, &item.result_text)
-    });
     let standard_id = match forced_standard_id {
         Some(forced) => {
             // 校验字典项目确实存在，避免写入悬空引用。
@@ -279,6 +276,51 @@ pub fn add_item(
             super::dictionary::match_item(conn, &item.item_name, item.item_code.as_deref(), hint)?
         }
     };
+
+    // 复核补充项目时，字典定义作为单位与参考范围的权威来源：
+    // 前端未录入的字段自动回显字典默认值，避免重复手动录入。
+    let (unit, reference_min, reference_max, reference_text) = match &standard_id {
+        Some(sid) => {
+            let defaults: Option<(
+                Option<String>,
+                Option<String>,
+                Option<f64>,
+                Option<f64>,
+            )> = conn
+                .query_row(
+                    "SELECT default_unit, default_reference_text,
+                            default_reference_min, default_reference_max
+                     FROM examination_item WHERE id = ?1",
+                    [sid],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            match defaults {
+                Some((def_unit, def_text, def_min, def_max)) => (
+                    item.unit.clone().filter(|v| !v.trim().is_empty()).or(def_unit),
+                    item.reference_min.or(def_min),
+                    item.reference_max.or(def_max),
+                    item.reference_text.clone().filter(|v| !v.trim().is_empty()).or(def_text),
+                ),
+                None => (
+                    item.unit.clone(),
+                    item.reference_min,
+                    item.reference_max,
+                    item.reference_text.clone(),
+                ),
+            }
+        }
+        None => (
+            item.unit.clone(),
+            item.reference_min,
+            item.reference_max,
+            item.reference_text.clone(),
+        ),
+    };
+    let status = item.abnormal_status.clone().unwrap_or_else(|| {
+        utils::classify_abnormal(value, reference_min, reference_max, &item.result_text)
+    });
+
     conn.execute(
         "INSERT INTO report_candidate_item
          (id, candidate_id, seq, page_no, raw_text, item_name, item_code, standard_item_id,
@@ -295,10 +337,10 @@ pub fn add_item(
             standard_id,
             item.result_text.trim(),
             value,
-            item.unit,
-            item.reference_min,
-            item.reference_max,
-            item.reference_text,
+            unit,
+            reference_min,
+            reference_max,
+            reference_text,
             status,
             confidence,
             item.remark,
@@ -789,6 +831,9 @@ mod tests {
                 abbreviation: Some("hs-CRP".to_string()),
                 aliases: vec![],
                 default_unit: Some("mg/L".to_string()),
+                default_reference_text: None,
+                default_reference_min: None,
+                default_reference_max: None,
                 result_type: None,
                 description: None,
             },
