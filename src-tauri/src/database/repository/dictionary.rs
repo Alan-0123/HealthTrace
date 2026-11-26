@@ -12,22 +12,50 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 const RESULT_TYPES: [&str; 2] = ["numeric", "qualitative"];
 
-/// 由报告类型推导候选分类 ID，用于在血常规/尿常规等同代号跨类型场景下优先匹配本类项目。
+/// 由报告名称/类型推导候选分类 ID，用于在同代号跨类型场景下优先匹配本类项目。
+///
+/// 五类报告类型（检验报告/医学影像/功能检查/病理诊断/其他检查）分别映射到
+/// 检验子分类、影像检查、心电图、病理检查；历史口径与自由文本按关键词兼容。
 pub fn category_for_report_type(report_type: &str) -> Option<&'static str> {
-    if report_type.contains("血常规") {
+    let text = report_type.trim();
+    let lower = text.to_lowercase();
+    // 精细分类型（字典子分类口径）优先。
+    if text.contains("血常规") {
         Some("cat_cbc")
-    } else if report_type.contains("尿常规") {
+    } else if text.contains("尿常规") {
         Some("cat_urine")
-    } else if report_type.contains("肝功能") {
+    } else if text.contains("肝功能") {
         Some("cat_liver")
-    } else if report_type.contains("肾功能") {
+    } else if text.contains("肾功能") {
         Some("cat_kidney")
-    } else if report_type.contains("血脂") {
+    } else if text.contains("血脂") {
         Some("cat_lipid")
-    } else if report_type.contains("血糖") {
+    } else if text.contains("血糖") {
         Some("cat_glucose")
-    } else if report_type.contains("电解质") {
+    } else if text.contains("电解质") {
         Some("cat_electrolyte")
+    } else if text.contains("心电图") || lower.contains("ecg") || lower.contains("ekg") {
+        Some("cat_ecg")
+    } else if text.contains("病理") || text.contains("免疫组化") || text.contains("镜下") {
+        Some("cat_pathology")
+    } else if text.contains("检验报告")
+        || text.contains("检验")
+        || text.contains("数值类报告")
+        || text.contains("其他检查")
+    {
+        None
+    } else if text.contains("功能检查") || text.contains("波形图类报告") {
+        Some("cat_ecg")
+    } else if text.contains("医学影像")
+        || text.contains("图文描述类报告")
+        || lower.contains("影像")
+        || lower.contains("ct")
+        || lower.contains("mri")
+        || lower.contains("超声")
+        || lower.contains("b超")
+        || lower.contains("彩超")
+    {
+        Some("cat_imaging")
     } else {
         None
     }

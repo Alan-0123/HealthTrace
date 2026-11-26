@@ -23,7 +23,7 @@ const router = useRouter();
 const session = useSessionStore();
 
 const memberId = ref('');
-const reportType = ref<ReportType>('检验');
+const reportType = ref<ReportType>('检验报告');
 const files = ref<string[]>([]);
 const importing = ref(false);
 const outcomes = ref<ImportOutcome[]>([]);

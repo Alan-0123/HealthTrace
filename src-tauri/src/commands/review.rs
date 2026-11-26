@@ -32,7 +32,7 @@ fn validate_header(header: &CandidateHeaderInput) -> AppResult<()> {
     }
     if let Some(kind) = header.report_type.as_deref().filter(|v| !v.trim().is_empty()) {
         if !utils::is_report_type(kind) {
-            return Err(AppError::validation("检查类型只能选择：检验、影像、病理。"));
+            return Err(AppError::validation(utils::report_type_hint()));
         }
     }
     Ok(())

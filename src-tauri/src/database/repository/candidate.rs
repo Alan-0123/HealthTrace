@@ -793,7 +793,7 @@ mod tests {
         conn.execute(
             "INSERT INTO report_candidate
              (id, member_id, report_name, report_type, ocr_engine, status, created_at, updated_at)
-             VALUES ('c1', 'm1', '血常规（检验）', '检验', 'pdfplumber', 'reviewing', 1, 1)",
+             VALUES ('c1', 'm1', '血常规（检验报告）', '检验报告', 'pdfplumber', 'reviewing', 1, 1)",
             [],
         )
         .unwrap();

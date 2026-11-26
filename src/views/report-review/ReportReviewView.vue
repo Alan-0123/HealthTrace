@@ -264,13 +264,41 @@ function onDictChange(itemId: string): void {
   addForm.referenceMax = hit.defaultReferenceMax;
 }
 
-/** 通用检查项目：识别内容仅有结果或图片时，可一键补入候选列表。 */
-const QUICK_ITEM_NAMES = ['影像检查', '病理诊断', '检查结果', '检查结论'];
-const quickItems = computed(() =>
-  QUICK_ITEM_NAMES.map((name) => dictionary.value.find((i) => i.standardName === name))
+/**
+ * 通用检查项目：识别内容仅有结果或图片时，可一键补入候选列表。
+ * 按新五类报告类型动态适配：
+ * - 检验报告：靠自动解析，不提供快捷添加（空数组 → 按钮隐藏）；
+ * - 其余四类：显示该大类下的通用项目。
+ * 未识别到类型（历史数据）时展示全部通用项作为兜底。
+ */
+const QUICK_ITEMS_BY_TYPE: Record<string, string[]> = {
+  检验报告: [],
+  医学影像: ['影像检查', '检查结果', '检查结论'],
+  功能检查: ['心电图诊断', '检查结论'],
+  病理诊断: ['病理诊断', '镜下所见', '免疫组化', '检查结论'],
+  其他检查: ['检查结果', '检查结论'],
+};
+const ALL_QUICK_ITEM_NAMES = [
+  '影像检查',
+  '心电图诊断',
+  '病理诊断',
+  '镜下所见',
+  '免疫组化',
+  '检查结果',
+  '检查结论',
+];
+
+const quickItems = computed(() => {
+  const reportType = candidate.value?.reportType ?? '';
+  // 检验报告显式返回空数组（隐藏快捷添加）；历史空类型才走兜底。
+  const names = reportType
+    ? (QUICK_ITEMS_BY_TYPE[reportType] ?? ALL_QUICK_ITEM_NAMES)
+    : ALL_QUICK_ITEM_NAMES;
+  return names
+    .map((name) => dictionary.value.find((i) => i.standardName === name))
     .filter((i): i is ExamItem => Boolean(i))
-    .map((i) => ({ id: i.id, name: i.standardName })),
-);
+    .map((i) => ({ id: i.id, name: i.standardName }));
+});
 
 /**
  * 快捷添加通用项目：复用「补充项目」弹窗并预选对应字典项。
@@ -692,7 +720,16 @@ watch(
             </el-button>
           </template>
 
-          <el-table :data="candidate?.items ?? []" size="small" max-height="440" empty-text="未识别到检测项目，可使用“快捷添加”补入通用项目，或点击“补充项目”手动录入">
+          <el-table
+            :data="candidate?.items ?? []"
+            size="small"
+            max-height="440"
+            :empty-text="
+              quickItems.length
+                ? '未识别到检测项目，可使用“快捷添加”补入通用项目，或点击“补充项目”手动录入'
+                : '未识别到检测项目，请点击“补充项目”手动录入'
+            "
+          >
             <el-table-column width="46" align="center">
               <template #default="{ row }">
                 <el-checkbox

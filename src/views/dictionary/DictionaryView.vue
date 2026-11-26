@@ -613,7 +613,13 @@ onMounted(load);
   border-radius: 8px;
   cursor: pointer;
   font-size: 14px;
+  text-align: left;
   color: var(--ht-text, #374151);
+}
+
+/* 大类左对齐；小类相对大类缩进 28px，但同样左对齐、不居中。 */
+.group-row {
+  padding-left: 12px;
 }
 
 .category-row:hover {
@@ -643,13 +649,14 @@ onMounted(load);
 }
 
 .accordion-empty {
-  padding: 8px 10px 8px 34px;
+  padding: 8px 10px 8px 40px;
   font-size: 12px;
   color: var(--ht-text-3, #9ca3af);
 }
 
 .chevron {
-  flex-shrink: 0;
+  flex: 0 0 14px;
+  width: 14px;
   margin-right: 4px;
   color: var(--ht-text-3, #9ca3af);
   transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s ease;
@@ -661,7 +668,7 @@ onMounted(load);
 }
 
 .sub-row {
-  padding-left: 34px;
+  padding-left: 40px;
   font-size: 13px;
 }
 
@@ -670,10 +677,12 @@ onMounted(load);
 }
 
 .cat-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  text-align: left;
 }
 
 .cat-actions {
@@ -751,8 +760,12 @@ onMounted(load);
     font-size: 15px;
   }
 
+  .group-row {
+    padding-left: 12px;
+  }
+
   .sub-row {
-    padding-left: 38px;
+    padding-left: 40px;
     font-size: 14px;
   }
 
@@ -771,7 +784,7 @@ onMounted(load);
   }
 
   .accordion-empty {
-    padding-left: 38px;
+    padding-left: 40px;
   }
 
   .toolbar {

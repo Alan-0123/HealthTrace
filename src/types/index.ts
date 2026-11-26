@@ -143,10 +143,28 @@ export interface ReportDetail {
   summary: ReportResultSummary;
 }
 
-/** 检查类型 = 报告类型，只有三类；所有筛选、展示与导出使用同一枚举。 */
-export type ReportType = '检验' | '影像' | '病理';
+/**
+ * 检查类型 = 报告类型，五类；所有筛选、展示与导出使用同一枚举。
+ * - 检验报告：大量项目与参考值，适合自动解析入库（pdfplumber）；
+ * - 医学影像：彩超 / CT / MRI 等，文字结论 + 附图；
+ * - 功能检查：心电图等，波形图 + 诊断结论；
+ * - 病理诊断：镜下描述与免疫组化；
+ * - 其他检查：兜底类型。
+ */
+export type ReportType =
+  | '检验报告'
+  | '医学影像'
+  | '功能检查'
+  | '病理诊断'
+  | '其他检查';
 
-export const REPORT_TYPES: ReportType[] = ['检验', '影像', '病理'];
+export const REPORT_TYPES: ReportType[] = [
+  '检验报告',
+  '医学影像',
+  '功能检查',
+  '病理诊断',
+  '其他检查',
+];
 
 export interface ReportQuery {
   memberId?: string | null;

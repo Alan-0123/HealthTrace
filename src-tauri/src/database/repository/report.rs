@@ -345,7 +345,7 @@ pub fn update(conn: &Connection, report_id: &str, input: &ReportUpdateInput) -> 
     let report_type = match input.report_type.as_deref().map(str::trim) {
         Some(v) if !v.is_empty() => {
             if !utils::is_report_type(v) {
-                return Err(AppError::validation("检查类型只能选择：检验、影像、病理。"));
+                return Err(AppError::validation(utils::report_type_hint()));
             }
             v.to_string()
         }
@@ -444,7 +444,7 @@ pub fn export_detail_rows(
     let (where_sql, args) = build_filters(&scoped);
     let sql = format!(
         "SELECT m.name, m.gender, COALESCE(r.examination_date, ''),
-                COALESCE(r.report_type, '检验'), r.report_name, COALESCE(r.hospital_name, ''),
+                COALESCE(r.report_type, '检验报告'), r.report_name, COALESCE(r.hospital_name, ''),
                 COALESCE(c.name, '未分类'),
                 COALESCE(i.standard_name, e.original_item_name, ''),
                 COALESCE(e.result_text, ''), COALESCE(e.unit, ''),
@@ -510,7 +510,7 @@ pub fn export_report_rows(
     let (where_sql, args) = build_filters(&scoped);
     let sql = format!(
         "SELECT m.name, r.report_name, COALESCE(r.hospital_name, ''), COALESCE(r.remark, ''),
-                COALESCE(r.examination_date, ''), COALESCE(r.report_type, '检验')
+                COALESCE(r.examination_date, ''), COALESCE(r.report_type, '检验报告')
          FROM medical_report r
          JOIN family_member m ON m.id = r.member_id
          {where_sql}
@@ -567,7 +567,7 @@ mod export_tests {
                 "INSERT INTO medical_report
                  (id, member_id, report_name, hospital_name, report_type, examination_date,
                   import_status, review_status, created_at, updated_at)
-                 VALUES (?1, 'm1', ?2, '河南省人民医院', '检验', ?3, 'completed', 'confirmed', 1, 1)",
+                 VALUES (?1, 'm1', ?2, '河南省人民医院', '检验报告', ?3, 'completed', 'confirmed', 1, 1)",
                 rusqlite::params![id, name, date],
             )
             .unwrap();
@@ -615,7 +615,7 @@ mod export_tests {
     fn export_respects_report_type_filter() {
         let conn = setup();
         let mut query = query_items();
-        query.report_type = Some("影像".to_string());
+        query.report_type = Some("医学影像".to_string());
         assert!(export_report_rows(&conn, &query).unwrap().is_empty());
     }
 

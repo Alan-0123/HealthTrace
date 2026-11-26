@@ -297,7 +297,7 @@ pub async fn import_medical_report(
     }
     let report_type = report_type.trim().to_string();
     if !utils::is_report_type(&report_type) {
-        return Err(AppError::validation("检查类型只能选择：检验、影像、病理。"));
+        return Err(AppError::validation(utils::report_type_hint()));
     }
     let st = Arc::clone(&state);
     let app_handle = app.clone();
@@ -364,7 +364,7 @@ mod tests {
     fn report_name_never_repeats_type() {
         assert_eq!(compose_report_name("尿常规", Some("尿常规")), "尿常规");
         assert_eq!(compose_report_name("尿常规报告单", Some("尿常规")), "尿常规报告单");
-        assert_eq!(compose_report_name("血常规", Some("检验")), "血常规（检验）");
+        assert_eq!(compose_report_name("血常规", Some("检验报告")), "血常规（检验报告）");
         assert_eq!(compose_report_name("血常规", None), "血常规");
         assert_eq!(compose_report_name("血常规", Some("  ")), "血常规");
     }

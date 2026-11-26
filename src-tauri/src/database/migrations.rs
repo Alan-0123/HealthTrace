@@ -1,14 +1,14 @@
 //! 数据库迁移：以版本号递增，迁移记录写入 `schema_migrations`。
 //!
 //! 严禁在迁移中改动医疗结果数据；仅允许建表、建索引、写入公共字典（检测项目分类/项目）
-//! 以及对枚举字段做口径归一化（如报告类型收敛为三类）。
+//! 以及对枚举字段做口径归一化（如报告类型收敛为五类）。
 
 use crate::errors::{AppError, AppResult};
 use crate::utils;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 6;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -76,6 +76,32 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         apply_v4(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (4, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |row| row.get(0),
+    )?;
+
+    if current < 5 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v5(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (5, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 6 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v6(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (6, ?1)",
             [utils::now_ms()],
         )?;
         tx.commit()?;
@@ -670,6 +696,217 @@ fn apply_v4(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v5：报告分类体系重构为四类。
+///
+/// 1. report_type 数据归一化：检验→数值类报告、影像→图文描述类报告、
+///    病理→病理图文报告；心电图等波形图报告按关键词识别为波形图类报告。
+/// 2. 字典大分类对齐四类：临床检验→数值类报告、医学影像→图文描述类报告、
+///    病理诊断→病理图文报告；新增「波形图类报告」大分类及「心电图」子分类、
+///    「病理检查」子分类。
+/// 3. 通用项目补齐：心电图诊断、镜下所见、免疫组化；病理诊断移入病理检查子分类。
+/// 4. 「其他检查」大分类保留为通用兜底（检查结果/检查结论挂在其下，任何类型可用）。
+fn apply_v5(conn: &Connection) -> AppResult<()> {
+    let now = utils::now_ms();
+
+    // 1. 报告类型数据归一化（复用 utils::normalize_report_type 保证与写入路径同口径）。
+    //    拼接报告名与类型后归一化：类型为空的候选（如心电图）可由报告名关键词识别。
+    for table in ["medical_report", "report_candidate"] {
+        let rows: Vec<(String, String, Option<String>)> = {
+            let mut stmt =
+                conn.prepare(&format!("SELECT id, report_name, report_type FROM {table}"))?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            let mut collected = Vec::new();
+            for row in mapped {
+                collected.push(row?);
+            }
+            collected
+        };
+        for (id, report_name, old_type) in rows {
+            let normalized = utils::normalize_report_type(Some(&format!(
+                "{} {}",
+                report_name,
+                old_type.unwrap_or_default()
+            )));
+            conn.execute(
+                &format!("UPDATE {table} SET report_type = ?1 WHERE id = ?2"),
+                rusqlite::params![normalized, id],
+            )?;
+        }
+    }
+
+    // 2. 大分类改名对齐四类（cat_group_other 保留为通用兜底）。
+    conn.execute(
+        "UPDATE examination_category SET name = '数值类报告' WHERE id = 'cat_group_lab'",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE examination_category SET name = '图文描述类报告' WHERE id = 'cat_group_img'",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE examination_category SET name = '病理图文报告' WHERE id = 'cat_group_path'",
+        [],
+    )?;
+
+    // 3. 新增「波形图类报告」大分类与「心电图」子分类、「病理检查」子分类。
+    let new_categories = [
+        ("cat_group_wave", "波形图类报告", None, 25i64),
+        ("cat_ecg", "心电图", Some("cat_group_wave"), 10i64),
+        ("cat_pathology", "病理检查", Some("cat_group_path"), 10i64),
+    ];
+    for (id, name, parent, order) in new_categories {
+        conn.execute(
+            "INSERT OR IGNORE INTO examination_category (id, name, parent_id, sort_order, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            rusqlite::params![id, name, parent, order, now],
+        )?;
+    }
+
+    // 4. 项目归属迁移与新增通用项目。
+    //    病理诊断移入「病理检查」子分类；预置心电图诊断、镜下所见、免疫组化。
+    conn.execute(
+        "UPDATE OR IGNORE examination_item SET category_id = 'cat_pathology'
+         WHERE id = 'item_path_diag'",
+        [],
+    )?;
+
+    let new_items: [(&str, &str, &str, &str); 3] = [
+        (
+            "item_ecg_diag",
+            "cat_ecg",
+            "心电图诊断",
+            "心电图诊断,心电图结论,ECG诊断,心电图的诊断",
+        ),
+        (
+            "item_microscopy",
+            "cat_pathology",
+            "镜下所见",
+            "镜下所见,镜下描述,显微镜下所见,组织学描述",
+        ),
+        (
+            "item_ihc",
+            "cat_pathology",
+            "免疫组化",
+            "免疫组化,免疫组织化学,IHC结果",
+        ),
+    ];
+    for (id, cat, name, aliases) in new_items {
+        conn.execute(
+            "INSERT OR IGNORE INTO examination_item
+             (id, category_id, standard_name, english_name, abbreviation, aliases, default_unit,
+              default_reference_text, default_reference_min, default_reference_max, result_type,
+              description, created_at)
+             VALUES (?1, ?2, ?3, NULL, NULL, ?4, NULL, NULL, NULL, NULL, 'qualitative', NULL, ?5)",
+            rusqlite::params![id, cat, name, aliases, now],
+        )?;
+    }
+
+    Ok(())
+}
+
+/// v6：报告分类从四/旧三类改名并收敛为五类：
+/// 检验报告 / 医学影像 / 功能检查 / 病理诊断 / 其他检查。
+///
+/// 1. report_type 数据按 normalize_report_type 归一化到新五类口径；
+/// 2. 字典大分类改名对齐五类：
+///    cat_group_lab→检验报告、cat_group_img→医学影像、
+///    cat_group_wave→功能检查、cat_group_path→病理诊断、cat_group_other→其他检查；
+/// 3. 确保「其他检查」大分类存在（旧库若缺失则补建）。
+fn apply_v6(conn: &Connection) -> AppResult<()> {
+    let now = utils::now_ms();
+
+    // 1. 报告类型数据归一化（新函数同时兼容旧三类与上一轮四类）。
+    for table in ["medical_report", "report_candidate"] {
+        let rows: Vec<(String, String, Option<String>)> = {
+            let mut stmt =
+                conn.prepare(&format!("SELECT id, report_name, report_type FROM {table}"))?;
+            let mapped = stmt.query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })?;
+            let mut collected = Vec::new();
+            for row in mapped {
+                collected.push(row?);
+            }
+            collected
+        };
+        for (id, report_name, old_type) in rows {
+            let normalized = utils::normalize_report_type(Some(&format!(
+                "{} {}",
+                report_name,
+                old_type.unwrap_or_default()
+            )));
+            conn.execute(
+                &format!("UPDATE {table} SET report_type = ?1 WHERE id = ?2"),
+                rusqlite::params![normalized, id],
+            )?;
+        }
+    }
+
+    // 2. 大分类改名对齐新五类。
+    let renames = [
+        ("cat_group_lab", "检验报告"),
+        ("cat_group_img", "医学影像"),
+        ("cat_group_wave", "功能检查"),
+        ("cat_group_path", "病理诊断"),
+        ("cat_group_other", "其他检查"),
+    ];
+    for (id, name) in renames {
+        // 先尝试改名；若该大分类不存在则补建（保证五类齐全）。
+        let affected = conn.execute(
+            "UPDATE examination_category SET name = ?1 WHERE id = ?2",
+            rusqlite::params![name, id],
+        )?;
+        if affected == 0 {
+            // v4 种子只把 cat_other 挂到 cat_group_other 下，却未创建该大分类；
+            // 且 cat_other 本身名为「其他检查」，会与新大分类唯一名冲突。
+            // 先把重名子分类临时改名，建好大分类后再改回。
+            let conflict: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM examination_category WHERE name = ?1 AND id != ?2 LIMIT 1",
+                    rusqlite::params![name, id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if let Some(ref conflict_id) = conflict {
+                conn.execute(
+                    "UPDATE examination_category SET name = ?1 WHERE id = ?2",
+                    rusqlite::params![format!("{name}（子分类）"), conflict_id.as_str()],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO examination_category (id, name, parent_id, sort_order, created_at)
+                 VALUES (?1, ?2, NULL, ?3, ?4)",
+                rusqlite::params![id, name, 40i64, now],
+            )?;
+            if let Some(ref conflict_id) = conflict {
+                // cat_other 承载检查结果 / 检查结论，改名「通用项目」更贴切，
+                // 同时避免与大分类「其他检查」同名（name 全局 UNIQUE）。
+                let final_name = if conflict_id == "cat_other" {
+                    "通用项目"
+                } else {
+                    "其他检查子分类"
+                };
+                conn.execute(
+                    "UPDATE examination_category SET name = ?1 WHERE id = ?2",
+                    rusqlite::params![final_name, conflict_id],
+                )?;
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -686,7 +923,8 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool
 mod tests {
     use super::*;
 
-    /// 模拟已有 v3 数据库升级：新列需要补齐，用户自定义分类/项目不得丢失。
+    /// 模拟已有 v3 数据库升级：新列需要补齐，用户自定义分类/项目不得丢失；
+    /// v5 会把旧三类报告类型归一化为新四类口径。
     #[test]
     fn migrate_v3_to_v4_preserves_user_dictionary_data() {
         let conn = Connection::open_in_memory().unwrap();
@@ -695,6 +933,22 @@ mod tests {
                 version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL
              );
              INSERT INTO schema_migrations VALUES (1, 1), (2, 1), (3, 1);
+             CREATE TABLE family_member (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, gender TEXT NOT NULL DEFAULT 'unknown',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE medical_report (
+                id TEXT PRIMARY KEY, member_id TEXT NOT NULL, report_name TEXT NOT NULL,
+                report_type TEXT, import_status TEXT NOT NULL DEFAULT 'pending',
+                review_status TEXT NOT NULL DEFAULT 'draft',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE report_candidate (
+                id TEXT PRIMARY KEY, member_id TEXT NOT NULL, report_name TEXT NOT NULL,
+                report_type TEXT, page_count INTEGER NOT NULL DEFAULT 1,
+                ocr_engine TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'reviewing',
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
              CREATE TABLE examination_category (
                 id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE,
                 sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
@@ -708,12 +962,20 @@ mod tests {
              INSERT INTO examination_category VALUES ('cat_custom', '自定义分类', 5, 1);
              INSERT INTO examination_item
                (id, category_id, standard_name, default_unit, result_type, created_at)
-             VALUES ('item_custom', 'cat_custom', '自定义项目', 'mg/L', 'numeric', 1);",
+             VALUES ('item_custom', 'cat_custom', '自定义项目', 'mg/L', 'numeric', 1);
+             INSERT INTO medical_report
+               (id, member_id, report_name, report_type, created_at, updated_at)
+             VALUES ('r_lab', 'm1', '血常规', '检验', 1, 1),
+                    ('r_img', 'm1', '胸部CT', '影像', 1, 1),
+                    ('r_path', 'm1', '胃镜活检', '病理', 1, 1);
+             INSERT INTO report_candidate
+               (id, member_id, report_name, report_type, ocr_engine, created_at, updated_at)
+             VALUES ('c_ecg', 'm1', '心电图检查', NULL, 'test', 1, 1);",
         )
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 4);
+        assert_eq!(version, 6);
 
         let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
             .query_row(
@@ -737,6 +999,7 @@ mod tests {
             .unwrap();
         assert_eq!(parent, None);
 
+        // 大分类已对齐新四类口径。
         let big: String = conn
             .query_row(
                 "SELECT name FROM examination_category WHERE id = 'cat_group_lab'",
@@ -744,6 +1007,24 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(big, "临床检验");
+        assert_eq!(big, "检验报告");
+
+        // 报告类型数据已归一化为新四类；心电图自由文本识别为波形图类。
+        let lab_type: String = conn
+            .query_row("SELECT report_type FROM medical_report WHERE id = 'r_lab'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(lab_type, "检验报告");
+        let img_type: String = conn
+            .query_row("SELECT report_type FROM medical_report WHERE id = 'r_img'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(img_type, "医学影像");
+        let path_type: String = conn
+            .query_row("SELECT report_type FROM medical_report WHERE id = 'r_path'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(path_type, "病理诊断");
+        let ecg_type: String = conn
+            .query_row("SELECT report_type FROM report_candidate WHERE id = 'c_ecg'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ecg_type, "功能检查");
     }
 }

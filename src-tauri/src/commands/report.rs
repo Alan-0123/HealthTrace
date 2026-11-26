@@ -84,7 +84,7 @@ fn validate_export_query(query: &ExamDetailExportQuery) -> AppResult<()> {
     }
     if let Some(kind) = query.report_type.as_deref().filter(|v| !v.trim().is_empty()) {
         if !utils::is_report_type(kind) {
-            return Err(AppError::validation("检查类型只能选择：检验、影像、病理。"));
+            return Err(AppError::validation(utils::report_type_hint()));
         }
     }
     match query.content.as_deref().unwrap_or("details") {
@@ -158,12 +158,32 @@ fn colw(key: &str, label: &str, width: u32) -> ExamExportColumn {
     }
 }
 
-/// 报告名称去掉尾部的检查类型后缀（`尿常规（检验）` → `尿常规`），
+/// 报告名称去掉尾部的检查类型后缀（`尿常规（检验报告）` → `尿常规`），
 /// 因为“检查类型”已单独成字段；去掉后为空则保留原值。
+/// 当前五类后缀从 REPORT_TYPES 动态生成；历史口径后缀（v3 三类与 v5 四类，
+/// 报告名未随迁移改名）硬编码兼容，确保历史数据导出时同样去冗余。
 fn display_report_name(name: &str) -> String {
     let trimmed = name.trim();
-    for suffix in ["（检验）", "（影像）", "（病理）", "(检验)", "(影像)", "(病理)"] {
-        if let Some(head) = trimmed.strip_suffix(suffix) {
+    let mut suffixes: Vec<String> = Vec::new();
+    for t in utils::REPORT_TYPES {
+        suffixes.push(format!("（{t}）"));
+        suffixes.push(format!("({t})"));
+    }
+    // 历史报告名口径：v3 三类与 v5 四类，仅用于剥离冗余后缀。
+    for t in [
+        "检验",
+        "影像",
+        "病理",
+        "数值类报告",
+        "图文描述类报告",
+        "波形图类报告",
+        "病理图文报告",
+    ] {
+        suffixes.push(format!("（{t}）"));
+        suffixes.push(format!("({t})"));
+    }
+    for suffix in &suffixes {
+        if let Some(head) = trimmed.strip_suffix(suffix.as_str()) {
             let head = head.trim();
             if !head.is_empty() {
                 return head.to_string();
@@ -376,7 +396,7 @@ mod tests {
             "INSERT INTO medical_report
              (id, member_id, report_name, hospital_name, report_type, examination_date, remark,
               import_status, review_status, created_at, updated_at)
-             VALUES ('r1', 'm1', '尿常规（检验）', '河南省人民医院', '检验', '2024-11-30 09:16:00',
+             VALUES ('r1', 'm1', '尿常规（检验报告）', '河南省人民医院', '检验报告', '2024-11-30 09:16:00',
                      '【原片定位】\n检查医院：河南省人民医院\n检查号/影像号：2024113000123\n报告日期：2024-11-30 09:16:00',
                      'completed', 'confirmed', 1, 1)",
             [],
@@ -422,7 +442,7 @@ mod tests {
         assert_eq!(row[2], "河南省人民医院");
         assert_eq!(row[3], "2024113000123");
         assert_eq!(row[4], "2024-11-30 09:16", "报告日期截到分钟");
-        assert_eq!(row[5], "检验");
+        assert_eq!(row[5], "检验报告");
     }
 
     #[test]
@@ -432,7 +452,7 @@ mod tests {
             "INSERT INTO medical_report
              (id, member_id, report_name, hospital_name, report_type, examination_date, remark,
               import_status, review_status, created_at, updated_at)
-             VALUES ('r2', 'm1', '血常规', NULL, '检验', NULL, NULL, 'completed', 'confirmed', 1, 1)",
+             VALUES ('r2', 'm1', '血常规', NULL, '检验报告', NULL, NULL, 'completed', 'confirmed', 1, 1)",
             [],
         )
         .unwrap();
@@ -446,10 +466,17 @@ mod tests {
 
     #[test]
     fn report_name_drops_redundant_type_suffix() {
+        assert_eq!(display_report_name("尿常规（检验报告）"), "尿常规");
+        assert_eq!(display_report_name("胸部CT(医学影像)"), "胸部CT");
+        assert_eq!(display_report_name("心电图检查（功能检查）"), "心电图检查");
+        assert_eq!(display_report_name("胃镜活检（病理诊断）"), "胃镜活检");
+        // 历史口径后缀（v3 三类 / v5 四类）在导出时同样去除。
         assert_eq!(display_report_name("尿常规（检验）"), "尿常规");
         assert_eq!(display_report_name("胸部CT(影像)"), "胸部CT");
+        assert_eq!(display_report_name("血常规（数值类报告）"), "血常规");
+        assert_eq!(display_report_name("胸部CT(图文描述类报告)"), "胸部CT");
         assert_eq!(display_report_name("尿液分析"), "尿液分析");
-        assert_eq!(display_report_name("（检验）"), "（检验）");
+        assert_eq!(display_report_name("（检验报告）"), "（检验报告）");
     }
 
     #[test]
@@ -470,7 +497,7 @@ mod tests {
         let header = lines.next().unwrap().trim_start_matches('\u{feff}');
         let row = lines.next().unwrap();
         assert_eq!(header, "检测人,报告名称,检查医院,检查号/影像号,报告日期,检查类型");
-        assert_eq!(row, "费增芳,尿常规,河南省人民医院,2024113000123,2024-11-30 09:16,检验");
+        assert_eq!(row, "费增芳,尿常规,河南省人民医院,2024113000123,2024-11-30 09:16,检验报告");
         println!("CSV_HEADER={header}\nCSV_ROW={row}");
         let _ = std::fs::remove_file(&path);
     }
