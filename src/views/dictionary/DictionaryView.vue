@@ -72,10 +72,29 @@ const categoryTree = computed<CategoryNode[]>(() => {
   return roots.sort((a, b) => a.sortOrder - b.sortOrder);
 });
 
+/**
+ * 当前筛选生效的分类 ID 集合。
+ *
+ * - 未选分类（`''`）→ `null`，表示不过滤（全部项目）；
+ * - 选中子分类 → 仅该子分类；
+ * - 选中大分类 → 该大类**自身 + 全部子分类**。
+ *
+ * 之所以包含大类自身：部分项目直接挂在大类下而不属于任何子分类，
+ * 若只按子分类过滤会漏掉它们（表现为「点大类看到空列表」）。
+ */
+const activeCategoryIds = computed<string[] | null>(() => {
+  const id = selectedCategoryId.value;
+  if (!id) return null;
+  const node = categoryTree.value.find((c) => c.id === id);
+  if (!node) return [id];
+  return [node.id, ...node.children.map((c) => c.id)];
+});
+
 const filteredItems = computed(() => {
   const kw = keyword.value.trim().toLowerCase();
+  const scope = activeCategoryIds.value;
   return items.value
-    .filter((i) => !selectedCategoryId.value || i.categoryId === selectedCategoryId.value)
+    .filter((i) => !scope || scope.includes(i.categoryId))
     .filter((i) => {
       if (!kw) return true;
       return (
@@ -191,7 +210,9 @@ watch(categoryTree, (tree) => {
 });
 
 function toggleCategory(node: CategoryNode): void {
-  // 点击标题：手风琴切换 + 保持原有选中筛选逻辑。
+  // 点击大分类：手风琴展开/收起，同时把列表范围切到该大类及其全部子分类。
+  // 与旧行为（只按大类 id 精确过滤 → 因项目都挂在子类下而必然为空）不同，
+  // 现在由 activeCategoryIds 展开为「大类 + 子类」，右侧始终有内容。
   expandedCategoryId.value = expandedCategoryId.value === node.id ? '' : node.id;
   selectedCategoryId.value = node.id;
 }
@@ -627,10 +648,10 @@ onMounted(load);
         <el-form-item label="参考范围">
           <el-input v-model="form.defaultReferenceText" maxlength="60" placeholder="如：9-50、阴性(-)" />
         </el-form-item>
-        <el-form-item label="参考下限/上限">
+        <el-form-item label="参考区间">
           <div class="ref-range">
             <el-input-number v-model="form.defaultReferenceMin" :precision="3" :step="0.1" placeholder="下限" style="width: 100%" />
-            <span class="ref-dash">—</span>
+            <span class="ref-dash">-</span>
             <el-input-number v-model="form.defaultReferenceMax" :precision="3" :step="0.1" placeholder="上限" style="width: 100%" />
           </div>
         </el-form-item>
