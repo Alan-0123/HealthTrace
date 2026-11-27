@@ -1,11 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { ElMessageBox } from 'element-plus';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import PanelCard from '@/components/PanelCard.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import { useDictionaryStore } from '@/stores/dictionary';
+import { exportDictionary, importDictionary, previewDictionaryImport } from '@/api/dictionary';
 import { notifyError, notifySuccess } from '@/utils/feedback';
-import type { ExamCategory, ExamItem } from '@/types';
+import type {
+  DictionaryConflictStrategy,
+  DictionaryImportPreview,
+  ExamCategory,
+  ExamItem,
+} from '@/types';
 
 /** 与复核页共用同一份字典数据：这里的增删改会立刻反映到复核页。 */
 const dictStore = useDictionaryStore();
@@ -82,6 +89,90 @@ const filteredItems = computed(() => {
 const editingCategoryName = computed(
   () => categories.value.find((c) => c.id === selectedCategoryId.value)?.name ?? '',
 );
+
+/* ------------------------------ 字典导入 / 导出 ------------------------------ */
+
+const exportVisible = ref(false);
+const exportFormat = ref<'json' | 'csv'>('json');
+const exporting = ref(false);
+
+const importVisible = ref(false);
+const importPath = ref('');
+const importFileName = ref('');
+const importPreview = ref<DictionaryImportPreview | null>(null);
+const importStrategy = ref<DictionaryConflictStrategy>('skip');
+const importing = ref(false);
+
+async function openExport(): Promise<void> {
+  exportFormat.value = 'json';
+  exportVisible.value = true;
+}
+
+async function doExport(): Promise<void> {
+  exporting.value = true;
+  try {
+    const target = await save({
+      title: '导出检查字典',
+      defaultPath: `HealthTrace-字典-${new Date().toISOString().slice(0, 10)}.${exportFormat.value}`,
+      filters: [
+        exportFormat.value === 'json'
+          ? { name: 'JSON 文件', extensions: ['json'] }
+          : { name: 'CSV 文件', extensions: ['csv'] },
+      ],
+    });
+    if (!target) return;
+    const count = await exportDictionary(target, exportFormat.value);
+    notifySuccess(`字典已导出，共 ${count} 个项目。`);
+    exportVisible.value = false;
+  } catch (err) {
+    notifyError(err);
+  } finally {
+    exporting.value = false;
+  }
+}
+
+async function openImport(): Promise<void> {
+  importPath.value = '';
+  importFileName.value = '';
+  importPreview.value = null;
+  importStrategy.value = 'skip';
+  importVisible.value = true;
+}
+
+async function chooseImportFile(): Promise<void> {
+  try {
+    const selected = await open({
+      title: '选择字典文件',
+      multiple: false,
+      filters: [{ name: '字典文件', extensions: ['json', 'csv'] }],
+    });
+    if (!selected || Array.isArray(selected)) return;
+    importPath.value = selected;
+    importFileName.value = selected.split(/[\\/]/).pop() ?? selected;
+    importPreview.value = await previewDictionaryImport(selected);
+  } catch (err) {
+    importPreview.value = null;
+    notifyError(err);
+  }
+}
+
+async function doImport(): Promise<void> {
+  if (!importPath.value) return;
+  importing.value = true;
+  try {
+    const result = await importDictionary(importPath.value, importStrategy.value);
+    notifySuccess(
+      `导入完成：新增分类 ${result.categoriesAdded}、更新分类 ${result.categoriesUpdated}、` +
+        `新增项目 ${result.itemsAdded}、更新项目 ${result.itemsUpdated}（跳过 ${result.itemsSkipped}）。`,
+    );
+    await dictStore.load(true);
+    importVisible.value = false;
+  } catch (err) {
+    notifyError(err);
+  } finally {
+    importing.value = false;
+  }
+}
 
 /* ------------------------------ 分类手风琴 ------------------------------ */
 
@@ -369,9 +460,13 @@ onMounted(load);
     <div class="dict-body">
       <PanelCard title="分类" class="category-card">
         <template #extra>
-          <el-icon class="cat-add" title="新增大分类" @click="openCreateBigCategory">
-            <SvgIcon name="plus" :size="14" />
-          </el-icon>
+          <div class="cat-toolbar">
+            <el-button link type="primary" size="small" @click="openExport">导出</el-button>
+            <el-button link type="primary" size="small" @click="openImport">导入</el-button>
+            <el-icon class="cat-add" title="新增大分类" @click="openCreateBigCategory">
+              <SvgIcon name="plus" :size="14" />
+            </el-icon>
+          </div>
         </template>
         <div
           class="category-row"
@@ -580,6 +675,68 @@ onMounted(load);
         <el-button type="primary" :loading="saving" @click="submitCategoryDialog">保存</el-button>
       </template>
     </el-dialog>
+
+    <!-- 导出字典 -->
+    <el-dialog v-model="exportVisible" title="导出检查字典" width="480px" destroy-on-close>
+      <p class="io-hint">导出完整分类树与字典项目，不含个人隐私数据与报告结果。</p>
+      <el-form label-width="88px">
+        <el-form-item label="导出格式">
+          <el-radio-group v-model="exportFormat">
+            <el-radio value="json">JSON（推荐，保留全部字段）</el-radio>
+            <el-radio value="csv">CSV（可用 Excel 编辑）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item label="导出内容">
+          <span class="io-hint">全部 {{ categories.length }} 个分类 · {{ items.length }} 个项目</span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="exportVisible = false">取消</el-button>
+        <el-button type="primary" :loading="exporting" @click="doExport">选择位置并导出</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 导入字典 -->
+    <el-dialog v-model="importVisible" title="导入检查字典" width="520px" destroy-on-close>
+      <p class="io-hint">支持 JSON / CSV 文件。导入前会先备份当前字典，失败自动回滚。</p>
+      <el-button plain style="width: 100%" @click="chooseImportFile">
+        {{ importFileName || '选择字典文件（.json / .csv）' }}
+      </el-button>
+      <div v-if="importPreview" class="io-preview">
+        <div><b>文件：</b>{{ importFileName }}</div>
+        <div>
+          <b>将导入：</b>{{ importPreview.categoryCount }} 个分类 · {{ importPreview.itemCount }} 个项目
+          <span v-if="importPreview.conflicts.length" class="io-warn">
+            （{{ importPreview.conflicts.length }} 个同名项目需处理）
+          </span>
+        </div>
+      </div>
+      <el-form v-if="importPreview" label-width="88px" style="margin-top: 14px">
+        <el-form-item label="同名处理">
+          <el-radio-group v-model="importStrategy">
+            <el-radio value="skip">跳过（保留本地）</el-radio>
+            <el-radio value="overwrite">覆盖（以文件为准）</el-radio>
+            <el-radio value="append">追加为新项目</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item>
+          <span class="io-hint">
+            覆盖项目定义时，已确认报告的判定与趋势会按新定义重新计算。
+          </span>
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="importVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="importing"
+          :disabled="!importPreview"
+          @click="doImport"
+        >
+          确认导入
+        </el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -603,6 +760,32 @@ onMounted(load);
 .cat-add {
   color: var(--ht-primary);
   cursor: pointer;
+}
+
+.cat-toolbar {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.io-hint {
+  margin: 0 0 12px;
+  font-size: 12px;
+  color: var(--ht-text-3, #9ca3af);
+  line-height: 1.6;
+}
+
+.io-preview {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: var(--ht-surface-muted);
+  font-size: 13px;
+  line-height: 1.9;
+}
+
+.io-warn {
+  color: #d97706;
 }
 
 .category-row {

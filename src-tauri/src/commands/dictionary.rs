@@ -69,3 +69,35 @@ pub fn delete_exam_category(
 ) -> AppResult<()> {
     state.with_db(|conn| dictionary::delete_category(conn, &category_id))
 }
+
+/// 导出检查字典到用户选择的文件（JSON / CSV）。
+#[tauri::command]
+pub fn export_dictionary(
+    state: State<'_, Arc<AppState>>,
+    target: String,
+    format: String,
+) -> AppResult<usize> {
+    state.with_db(|conn| crate::services::dictionary_io::export_dictionary(conn, &target, &format))
+}
+
+/// 预览字典导入文件：返回分类/项目数量与冲突列表，不写库。
+#[tauri::command]
+pub fn preview_dictionary_import(path: String) -> AppResult<crate::services::dictionary_io::ImportPreview> {
+    crate::services::dictionary_io::preview_import(&path)
+}
+
+/// 导入检查字典：事务内合并，失败自动回滚。
+#[tauri::command]
+pub fn import_dictionary(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    strategy: crate::services::dictionary_io::ConflictStrategy,
+) -> AppResult<crate::services::dictionary_io::ImportResult> {
+    let (data, _, _) = crate::services::dictionary_io::parse_import(&path)?;
+    state.with_db(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        let result = crate::services::dictionary_io::import_dictionary(&tx, &data, &strategy)?;
+        tx.commit()?;
+        Ok(result)
+    })
+}

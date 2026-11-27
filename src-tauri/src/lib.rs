@@ -85,6 +85,9 @@ pub fn run() {
             commands::dictionary::create_exam_category,
             commands::dictionary::update_exam_category,
             commands::dictionary::delete_exam_category,
+            commands::dictionary::export_dictionary,
+            commands::dictionary::preview_dictionary_import,
+            commands::dictionary::import_dictionary,
             // 统计与异常
             commands::statistics::get_dashboard_summary,
             commands::statistics::get_indicator_options,

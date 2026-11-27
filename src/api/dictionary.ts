@@ -1,5 +1,8 @@
 import { call } from './invoke';
 import type {
+  DictionaryConflictStrategy,
+  DictionaryImportPreview,
+  DictionaryImportResult,
   ExamCategory,
   ExamCategoryInput,
   ExamCategoryUpdate,
@@ -38,4 +41,22 @@ export function updateExamCategory(categoryId: string, data: ExamCategoryUpdate)
 
 export function deleteExamCategory(categoryId: string): Promise<void> {
   return call<void>('delete_exam_category', { categoryId });
+}
+
+/** 导出字典到用户选择的文件，返回导出的项目数。 */
+export function exportDictionary(target: string, format: 'json' | 'csv'): Promise<number> {
+  return call<number>('export_dictionary', { target, format });
+}
+
+/** 预览字典导入文件（不写库）。 */
+export function previewDictionaryImport(path: string): Promise<DictionaryImportPreview> {
+  return call<DictionaryImportPreview>('preview_dictionary_import', { path });
+}
+
+/** 导入字典（事务内合并，失败自动回滚）。 */
+export function importDictionary(
+  path: string,
+  strategy: DictionaryConflictStrategy,
+): Promise<DictionaryImportResult> {
+  return call<DictionaryImportResult>('import_dictionary', { path, strategy });
 }

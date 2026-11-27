@@ -336,6 +336,30 @@ export interface ExamCategory {
   itemCount: number;
 }
 
+/** 字典导入导出：冲突处理策略。 */
+export type DictionaryConflictStrategy = 'skip' | 'overwrite' | 'append';
+
+/** 字典导入预览（只读检查，不写库）。 */
+export interface DictionaryImportPreview {
+  format: string;
+  categoryCount: number;
+  itemCount: number;
+  /** 文件内部标准名重复的项目（提示用）。 */
+  conflicts: string[];
+  /** 文件内部名称重复的分类。 */
+  categoryConflicts: string[];
+}
+
+/** 字典导入结果统计。 */
+export interface DictionaryImportResult {
+  categoriesAdded: number;
+  categoriesUpdated: number;
+  itemsAdded: number;
+  itemsUpdated: number;
+  itemsSkipped: number;
+  backupTables: number;
+}
+
 /** 新增字典分类输入。 */
 export interface ExamCategoryInput {
   name: string;

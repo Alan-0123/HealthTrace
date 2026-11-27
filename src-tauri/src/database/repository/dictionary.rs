@@ -501,6 +501,103 @@ fn sync_linked_results(
     Ok(())
 }
 
+/// 导入专用：按原始 ID 插入或更新分类（保留 ID 以维持项目外键引用）。
+/// 分类改名走直接 SQL；项目定义的联动由调用方对项目单独处理。
+pub fn upsert_category_preserving_id(
+    conn: &Connection,
+    id: &str,
+    name: &str,
+    parent_id: Option<&str>,
+    sort_order: i64,
+) -> AppResult<()> {
+    let id = id.trim();
+    let name = name.trim();
+    if id.is_empty() || name.is_empty() {
+        return Err(AppError::validation("导入的分类 ID 与名称不能为空。"));
+    }
+    // 名称全局唯一：若被其他分类占用则拒绝，避免静默覆盖。
+    if let Some(owner) = conn
+        .query_row(
+            "SELECT id FROM examination_category WHERE name = ?1 AND id != ?2 LIMIT 1",
+            params![name, id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+    {
+        return Err(AppError::conflict(format!(
+            "分类名「{name}」已被 {owner} 占用。"
+        )));
+    }
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM examination_category WHERE id = ?1)",
+        params![id],
+        |row| row.get::<_, i64>(0),
+    )? == 1;
+    if exists {
+        conn.execute(
+            "UPDATE examination_category SET name = ?1, parent_id = ?2, sort_order = ?3
+             WHERE id = ?4",
+            params![name, parent_id, sort_order, id],
+        )?;
+    } else {
+        conn.execute(
+            "INSERT INTO examination_category (id, name, parent_id, sort_order, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![id, name, parent_id, sort_order, utils::now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
+/// 导入专用：按原始 ID 插入新项目（保留 ID 以维持候选/正式结果引用）。
+pub fn insert_item_preserving_id(
+    conn: &Connection,
+    input: &ExamItemInput,
+    id: &str,
+) -> AppResult<()> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err(AppError::validation("导入的项目 ID 不能为空。"));
+    }
+    let standard_name = input.standard_name.trim();
+    if standard_name.is_empty() {
+        return Err(AppError::validation("导入的项目标准名不能为空。"));
+    }
+    let category_id = input.category_id.trim();
+    category_exists(conn, category_id)?;
+    let result_type = input
+        .result_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("numeric");
+    validate_result_type(result_type)?;
+    ensure_standard_name_available(conn, standard_name, None)?;
+    conn.execute(
+        "INSERT INTO examination_item
+         (id, category_id, standard_name, english_name, abbreviation, aliases,
+          default_unit, default_reference_text, default_reference_min, default_reference_max,
+          result_type, description, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        params![
+            id,
+            category_id,
+            standard_name,
+            input.english_name.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            input.abbreviation.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            clean_aliases(&input.aliases).join(","),
+            input.default_unit.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            input.default_reference_text.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            input.default_reference_min,
+            input.default_reference_max,
+            result_type,
+            input.description.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            utils::now_ms()
+        ],
+    )?;
+    Ok(())
+}
+
 /// 删除字典项目。
 ///
 /// 正式结果仍在引用时拒绝（保护趋势统计口径）；
