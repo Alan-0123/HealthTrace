@@ -1107,7 +1107,7 @@ watch(
           <el-input v-model="addForm.itemCode" maxlength="12" placeholder="如：ALT" />
         </el-form-item>
         <el-form-item label="检测结果" required>
-          <el-input v-model="addForm.resultText" placeholder="数值或定性结果" />
+          <el-input v-model="addForm.resultText" type="textarea" placeholder="数值或定性结果" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
