@@ -45,10 +45,16 @@ pub fn open_encrypted(path: &Path, db_key: &[u8; 32]) -> AppResult<Connection> {
     Ok(conn)
 }
 
-fn apply_key(conn: &Connection, db_key: &[u8; 32]) -> AppResult<()> {
-    // 使用 SQLCipher 的原始密钥语法，不把口令拼进普通字符串，也不触发二次 KDF。
+/// 构造 SQLCipher 原始密钥 PRAGMA 语句。
+///
+/// 使用 `x'<hex>'` 原始密钥语法，避免口令被二次 KDF；`action` 为 `key` 或 `rekey`。
+fn pragma_key_sql(action: &str, db_key: &[u8; 32]) -> String {
     let hex = utils::hex_encode(db_key);
-    conn.execute_batch(&format!("PRAGMA key = \"x'{hex}'\";"))?;
+    format!("PRAGMA {action} = \"x'{hex}'\";")
+}
+
+fn apply_key(conn: &Connection, db_key: &[u8; 32]) -> AppResult<()> {
+    conn.execute_batch(&pragma_key_sql("key", db_key))?;
     Ok(())
 }
 
@@ -58,8 +64,7 @@ fn apply_key(conn: &Connection, db_key: &[u8; 32]) -> AppResult<()> {
 /// 避免 WAL 中仍残留以旧密钥加密的页。
 pub fn rekey(conn: &Connection, new_db_key: &[u8; 32]) -> AppResult<()> {
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
-    let hex = utils::hex_encode(new_db_key);
-    conn.execute_batch(&format!("PRAGMA rekey = \"x'{hex}'\";"))?;
+    conn.execute_batch(&pragma_key_sql("rekey", new_db_key))?;
     // 触发一次真实读取，确认新密钥确实可用。
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |row| {
         row.get::<_, i64>(0)

@@ -60,6 +60,7 @@ pub fn build_status(state: &AppState, unlocked: bool, cipher_version: Option<Str
     let mut status = AppStatus {
         initialized: state.initialized(),
         unlocked,
+        encryption_label: security::encryption_label(cipher_version.as_deref()),
         cipher_version,
         schema_version: 0,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -68,8 +69,7 @@ pub fn build_status(state: &AppState, unlocked: bool, cipher_version: Option<Str
         member_count: None,
         report_count: None,
         last_backup_at: None,
-        kdf_label: "Argon2id · m=64MiB, t=3, p=1".to_string(),
-        encryption_label: "SQLCipher 4 + AES-256-GCM".to_string(),
+        kdf_label: security::kdf_label(),
     };
     if unlocked {
         if let Ok(snap) = snapshot(state) {

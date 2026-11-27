@@ -4,8 +4,7 @@ use crate::database::repository::report as repo;
 use crate::errors::{AppError, AppResult};
 use crate::models::{
     ExamDetailExportQuery, ExamExportColumn, ExamExportPayload, MedicalReport, PageResult,
-    ReportDetail, ReportFilePayload, ReportFilterOptions, ReportQuery, ReportRecordExportRow,
-    ReportUpdateInput,
+    ReportDetail, ReportFilePayload, ReportFilterOptions, ReportQuery, ReportUpdateInput,
 };
 use crate::services::{export_service, file_service};
 use crate::state::AppState;

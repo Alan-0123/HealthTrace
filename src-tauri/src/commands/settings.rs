@@ -26,6 +26,7 @@ fn load(state: &AppState, conn: &rusqlite::Connection) -> AppResult<AppSettings>
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let cipher_version = crate::database::connection::probe_cipher_version();
     Ok(AppSettings {
         auto_lock_minutes: auto_lock,
         ui_font_scale,
@@ -33,10 +34,10 @@ fn load(state: &AppState, conn: &rusqlite::Connection) -> AppResult<AppSettings>
         backup_dir,
         data_dir: state.data_dir().to_string_lossy().to_string(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
-        cipher_version: crate::database::connection::probe_cipher_version(),
+        encryption_label: crate::security::encryption_label(cipher_version.as_deref()),
+        cipher_version,
         schema_version,
-        kdf_label: "Argon2id · m=64MiB, t=3, p=1".to_string(),
-        encryption_label: "SQLCipher 4（库） + AES-256-GCM（文件/备份）".to_string(),
+        kdf_label: crate::security::kdf_label(),
         offline_guarantee: true,
     })
 }
