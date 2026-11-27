@@ -294,8 +294,9 @@ pub fn confirm_candidate(
         )?;
 
         tx.execute(
-            "UPDATE report_candidate SET status = 'confirmed', updated_at = ?1 WHERE id = ?2",
-            rusqlite::params![utils::now_ms(), candidate_id],
+            "UPDATE report_candidate SET status = 'confirmed', report_id = ?1, updated_at = ?2
+             WHERE id = ?3",
+            rusqlite::params![report_id, utils::now_ms(), candidate_id],
         )?;
         if let Some(job_id) = candidate.job_id.as_deref() {
             cand_repo::update_job(

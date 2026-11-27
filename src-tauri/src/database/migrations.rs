@@ -8,7 +8,7 @@ use crate::utils;
 use rusqlite::{Connection, OptionalExtension};
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 8;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -111,6 +111,24 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         return Err(AppError::internal(format!(
             "数据库结构版本（{current}）高于当前程序支持的版本（{SCHEMA_VERSION}），请升级程序。"
         )));
+    }
+
+    if current < 7 {
+        apply_v7(conn)?;
+        conn.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (7, ?1)",
+            [utils::now_ms()],
+        )?;
+    }
+
+    if current < 8 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v8(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
     }
 
     let latest: i64 = conn.query_row(
@@ -907,6 +925,184 @@ fn apply_v6(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v7：为 `report_candidate` 补 `report_id` 外键，使删除报告时级联清理候选数据。
+///
+/// 背景：候选表原先只有 `member_id → family_member` 外键，与 `medical_report` 无关联，
+/// 导致删除报告后 confirmed/discarded 候选永久残留。
+///
+/// 实施要点：
+/// 1. SQLite 不支持 ADD CONSTRAINT，必须重建表；重建前需在**事务外**关闭外键，
+///    否则 DROP 旧表会经 `report_candidate_item → report_candidate` 级联清空明细。
+/// 2. 仅回填能从 `report_import_job.report_id` 追溯到的历史关联；追溯不到的置 NULL
+///    （待复核或已确认但 job 已被删除的历史候选），不影响其正常使用。
+/// 3. `report_id` 允许 NULL：待复核候选尚未生成正式报告，不能绑定。
+fn apply_v7(conn: &Connection) -> AppResult<()> {
+    // 已加过则跳过（幂等）。
+    if column_exists(conn, "report_candidate", "report_id")? {
+        return Ok(());
+    }
+
+    // 重建表必须在事务外关闭外键，且事务结束后恢复。
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+
+    let rebuild = (|| -> AppResult<()> {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE report_candidate_new (
+                id               TEXT PRIMARY KEY,
+                member_id        TEXT NOT NULL,
+                job_id           TEXT,
+                report_id        TEXT,
+                report_name      TEXT NOT NULL,
+                hospital_name    TEXT,
+                report_type      TEXT,
+                examination_date TEXT,
+                page_count       INTEGER NOT NULL DEFAULT 1,
+                ocr_engine       TEXT NOT NULL,
+                status           TEXT NOT NULL DEFAULT 'reviewing',
+                raw_text         TEXT,
+                created_at       INTEGER NOT NULL,
+                updated_at       INTEGER NOT NULL,
+                FOREIGN KEY (member_id) REFERENCES family_member (id) ON DELETE CASCADE,
+                FOREIGN KEY (report_id) REFERENCES medical_report (id) ON DELETE CASCADE
+             );",
+        )?;
+
+        // 回填：仅当 job 关联的正式报告仍存在时绑定，否则置 NULL。
+        // 老库/测试夹具可能缺列或缺表，逐列判断后动态拼接，缺失列用默认值。
+        let col = |name: &str, fallback: &str| -> String {
+            if column_exists(conn, "report_candidate", name).unwrap_or(false) {
+                format!("c.{name}")
+            } else {
+                fallback.to_string()
+            }
+        };
+        let report_expr = if conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_import_job')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )? == 1
+        {
+            "(SELECT j.report_id FROM report_import_job j
+              JOIN medical_report r ON r.id = j.report_id
+              WHERE j.candidate_id = c.id AND j.report_id IS NOT NULL LIMIT 1)"
+        } else {
+            "NULL"
+        };
+        let job_expr = col("job_id", "NULL");
+        let name_expr = col("report_name", "''");
+        let hospital_expr = col("hospital_name", "NULL");
+        let type_expr = col("report_type", "NULL");
+        let date_expr = col("examination_date", "NULL");
+        let page_expr = col("page_count", "1");
+        let engine_expr = col("ocr_engine", "''");
+        let status_expr = col("status", "'reviewing'");
+        let raw_expr = col("raw_text", "NULL");
+        let created_expr = col("created_at", "0");
+        let updated_expr = col("updated_at", "0");
+        tx.execute_batch(&format!(
+            "INSERT INTO report_candidate_new
+                (id, member_id, job_id, report_id, report_name, hospital_name, report_type,
+                 examination_date, page_count, ocr_engine, status, raw_text, created_at, updated_at)
+             SELECT c.id, c.member_id, {job_expr}, {report_expr},
+                    {name_expr}, {hospital_expr}, {type_expr}, {date_expr},
+                    {page_expr}, {engine_expr}, {status_expr}, {raw_expr},
+                    {created_expr}, {updated_expr}
+             FROM report_candidate c;"
+        ))?;
+
+        tx.execute_batch(
+            "DROP TABLE report_candidate;
+             ALTER TABLE report_candidate_new RENAME TO report_candidate;
+             CREATE INDEX IF NOT EXISTS idx_candidate_member
+                ON report_candidate (member_id, created_at DESC);
+             CREATE INDEX IF NOT EXISTS idx_candidate_report
+                ON report_candidate (report_id);",
+        )?;
+        tx.commit()?;
+        Ok(())
+    })();
+
+    // 无论成功失败都恢复外键约束，避免连接处于弱约束状态。
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    rebuild
+}
+
+/// v8：一次性清理历史遗留的孤儿候选数据。
+///
+/// v7 补齐了 `report_candidate.report_id` 外键，此后删报告会自动级联。
+/// 但 v7 之前产生的残留无法自动回收，本迁移做一次性清理，规则严格限定：
+/// 1. 孤儿明细：`candidate_id` 已不存在的 `report_candidate_item`；
+/// 2. 已确认但报告已不存在的候选（`status='confirmed'` 且 `report_id IS NULL`
+///    或 `report_id` 指向的报告不存在）；
+/// 3. 已丢弃的候选（`status='discarded'`）。
+///
+/// **绝不触碰 `status='reviewing'`**：那是用户待复核的工作队列。
+fn apply_v8(conn: &Connection) -> AppResult<()> {
+    // 极老库/测试夹具可能缺表，缺则跳过对应清理。
+    let has = |name: &str| -> bool {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )
+        .unwrap_or(0)
+            == 1
+    };
+    let has_item = has("report_candidate_item");
+    let has_cand = has("report_candidate");
+    if !has_cand {
+        return Ok(());
+    }
+    // report_id 由 v7 引入；夹具或异常库可能缺失，缺则仅做孤儿明细清理。
+    let has_report_id = column_exists(conn, "report_candidate", "report_id").unwrap_or(false);
+
+    // 1. 孤儿明细：父候选已不存在（正常情况下外键应已阻止，此处兜底历史脏数据）。
+    if has_item {
+        conn.execute(
+            "DELETE FROM report_candidate_item
+             WHERE candidate_id NOT IN (SELECT id FROM report_candidate)",
+            [],
+        )?;
+    }
+
+    // 2. 已确认但报告已不存在的候选：先删明细，再删候选。
+    if has_report_id {
+        if has_item {
+            conn.execute(
+                "DELETE FROM report_candidate_item WHERE candidate_id IN (
+                    SELECT c.id FROM report_candidate c
+                    WHERE c.status = 'confirmed'
+                      AND (c.report_id IS NULL
+                           OR NOT EXISTS (SELECT 1 FROM medical_report r WHERE r.id = c.report_id))
+                 )",
+                [],
+            )?;
+        }
+        conn.execute(
+            "DELETE FROM report_candidate
+             WHERE status = 'confirmed'
+               AND (report_id IS NULL
+                    OR NOT EXISTS (SELECT 1 FROM medical_report r WHERE r.id = report_id))",
+            [],
+        )?;
+    }
+
+    // 3. 已丢弃的候选（用户明确丢弃过，无保留价值）。
+    if has_item {
+        conn.execute(
+            "DELETE FROM report_candidate_item WHERE candidate_id IN (
+                SELECT id FROM report_candidate WHERE status = 'discarded'
+             )",
+            [],
+        )?;
+    }
+    conn.execute("DELETE FROM report_candidate WHERE status = 'discarded'", [])?;
+
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -975,7 +1171,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 6);
+        assert_eq!(version, 8);
 
         let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
             .query_row(
@@ -1026,5 +1222,144 @@ mod tests {
             .query_row("SELECT report_type FROM report_candidate WHERE id = 'c_ecg'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(ecg_type, "功能检查");
+    }
+
+    /// v7 关键验收：删除报告必须级联清空关联候选，且不误删待复核候选。
+    #[test]
+    fn v7_cascade_deletes_candidates_with_report() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES (1,1),(2,1),(3,1),(4,1),(5,1),(6,1);
+             CREATE TABLE family_member (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, gender TEXT NOT NULL DEFAULT 'unknown',
+                birthday TEXT, height REAL, weight REAL, blood_type TEXT, avatar_file_id TEXT,
+                remark TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE medical_report (
+                id TEXT PRIMARY KEY, member_id TEXT NOT NULL, report_name TEXT NOT NULL,
+                hospital_name TEXT, report_type TEXT, examination_date TEXT, report_file_id TEXT,
+                import_status TEXT NOT NULL DEFAULT 'pending',
+                review_status TEXT NOT NULL DEFAULT 'draft', remark TEXT, file_hash TEXT,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE report_candidate (
+                id TEXT PRIMARY KEY, member_id TEXT NOT NULL, job_id TEXT, report_name TEXT NOT NULL,
+                hospital_name TEXT, report_type TEXT, examination_date TEXT,
+                page_count INTEGER NOT NULL DEFAULT 1, ocr_engine TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'reviewing', raw_text TEXT,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                FOREIGN KEY (member_id) REFERENCES family_member (id) ON DELETE CASCADE
+             );
+             CREATE TABLE report_candidate_item (
+                id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, seq INTEGER NOT NULL,
+                page_no INTEGER NOT NULL DEFAULT 1, raw_text TEXT, item_name TEXT NOT NULL,
+                item_code TEXT, standard_item_id TEXT, result_text TEXT NOT NULL DEFAULT '',
+                result_value REAL, unit TEXT, reference_min REAL, reference_max REAL,
+                reference_text TEXT, abnormal_status TEXT NOT NULL DEFAULT 'unknown',
+                confidence REAL NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0,
+                confirmed INTEGER NOT NULL DEFAULT 0, remark TEXT,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+                FOREIGN KEY (candidate_id) REFERENCES report_candidate (id) ON DELETE CASCADE
+             );
+             INSERT INTO family_member VALUES ('m1','甲','unknown',NULL,NULL,NULL,NULL,NULL,NULL,1,1);
+             INSERT INTO medical_report VALUES ('r1','m1','血常规',NULL,'检验报告',NULL,NULL,
+                'completed','confirmed',NULL,NULL,1,1);
+             INSERT INTO report_candidate VALUES
+                ('c_done','m1',NULL,'血常规',NULL,'检验报告',NULL,1,'pdf','confirmed',NULL,1,1),
+                ('c_wait','m1',NULL,'尿常规',NULL,'检验报告',NULL,1,'pdf','reviewing',NULL,1,1);
+             INSERT INTO report_candidate_item VALUES
+                ('i_done','c_done',1,1,NULL,'白细胞','',NULL,'6.0',6.0,'10^9/L',NULL,NULL,NULL,
+                 'normal',1.0,0,1,NULL,1,1),
+                ('i_wait','c_wait',1,1,NULL,'尿蛋白','',NULL,'阴性',NULL,NULL,NULL,NULL,NULL,
+                 'normal',1.0,0,0,NULL,1,1);",
+        )
+        .unwrap();
+
+        // 执行 v7：补 report_id 外键（无 job 表，回填为 NULL）。
+        migrate(&conn).unwrap();
+
+        // 手动模拟确认流程写入 report_id。
+        conn.execute(
+            "UPDATE report_candidate SET report_id = 'r1' WHERE id = 'c_done'",
+            [],
+        )
+        .unwrap();
+
+        // 删除报告：应级联删除已绑定报告的候选及其明细。
+        conn.execute("DELETE FROM medical_report WHERE id = 'r1'", []).unwrap();
+
+        let done: i64 = conn
+            .query_row("SELECT COUNT(*) FROM report_candidate WHERE id='c_done'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(done, 0, "已绑定报告的候选必须被级联删除");
+        let done_items: i64 = conn
+            .query_row("SELECT COUNT(*) FROM report_candidate_item WHERE id='i_done'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(done_items, 0, "候选明细必须随候选一并删除");
+
+        // 待复核候选（report_id 为 NULL）不得受影响。
+        let wait: i64 = conn
+            .query_row("SELECT COUNT(*) FROM report_candidate WHERE id='c_wait'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(wait, 1, "未绑定报告的待复核候选不得被误删");
+    }
+
+    /// v8 清理验收：只清孤儿/已确认无报告/已丢弃，待复核必须保留。
+    #[test]
+    fn v8_cleanup_removes_orphans_but_keeps_reviewing() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF;").unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations VALUES (1,1),(2,1),(3,1),(4,1),(5,1),(6,1),(7,1);
+             CREATE TABLE family_member (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE medical_report (id TEXT PRIMARY KEY, member_id TEXT NOT NULL);
+             CREATE TABLE report_candidate (
+                id TEXT PRIMARY KEY, member_id TEXT NOT NULL, job_id TEXT, report_id TEXT,
+                report_name TEXT NOT NULL, hospital_name TEXT, report_type TEXT,
+                examination_date TEXT, page_count INTEGER NOT NULL DEFAULT 1,
+                ocr_engine TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'reviewing',
+                raw_text TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             CREATE TABLE report_candidate_item (
+                id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, seq INTEGER NOT NULL
+             );
+             INSERT INTO family_member VALUES ('m1','甲');
+             INSERT INTO medical_report VALUES ('r_live','m1');
+             -- a: 待复核（必须保留）
+             INSERT INTO report_candidate VALUES ('a','m1',NULL,NULL,'待复核',NULL,NULL,NULL,1,'pdf','reviewing',NULL,1,1);
+             -- b: 已确认且报告存在（保留）
+             INSERT INTO report_candidate VALUES ('b','m1',NULL,'r_live','已确认有报告',NULL,NULL,NULL,1,'pdf','confirmed',NULL,1,1);
+             -- c: 已确认但 report_id 为 NULL（删除）
+             INSERT INTO report_candidate VALUES ('c','m1',NULL,NULL,'已确认无报告',NULL,NULL,NULL,1,'pdf','confirmed',NULL,1,1);
+             -- d: 已丢弃（删除）
+             INSERT INTO report_candidate VALUES ('d','m1',NULL,NULL,'已丢弃',NULL,NULL,NULL,1,'pdf','discarded',NULL,1,1);
+             INSERT INTO report_candidate_item VALUES ('i_a','a',1),('i_b','b',1),('i_c','c',1),('i_d','d',1);
+             -- 孤儿明细（父不存在）
+             INSERT INTO report_candidate_item VALUES ('i_orphan','ghost',1);",
+        )
+        .unwrap();
+
+        migrate(&conn).unwrap();
+
+        let remaining: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM report_candidate ORDER BY id")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(remaining, vec!["a", "b"], "只保留待复核与有效确认的候选");
+
+        let items: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT id FROM report_candidate_item ORDER BY id")
+                .unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.map(|r| r.unwrap()).collect()
+        };
+        assert_eq!(items, vec!["i_a", "i_b"], "明细随候选清理，孤儿明细被清除");
     }
 }
