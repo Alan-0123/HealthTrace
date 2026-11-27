@@ -2,6 +2,7 @@
 import { nextTick, ref, watch } from 'vue';
 import { useRoute, useRouter, type RouteLocationNormalizedLoaded } from 'vue-router';
 import SvgIcon from '@/components/SvgIcon.vue';
+import { pendingClosePath } from '@/composables/useNavTabs';
 
 interface NavTab {
   path: string;
@@ -152,6 +153,22 @@ watch(
   },
   { immediate: true },
 );
+
+/**
+ * 消费页面发来的「关闭指定标签」请求。
+ *
+ * 复核页在确认保存或丢弃后调用 `requestCloseTab`，此处移除对应标签，
+ * 避免标签栏残留指向已终结候选的「识别复核」标签。
+ */
+watch(pendingClosePath, (path) => {
+  if (!path) return;
+  const index = tabs.value.findIndex((t) => t.path === path && t.closable);
+  if (index >= 0) {
+    tabs.value.splice(index, 1);
+    persist();
+  }
+  pendingClosePath.value = null;
+});
 </script>
 
 <template>

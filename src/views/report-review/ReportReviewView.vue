@@ -19,6 +19,8 @@ import {
   updateCandidateItem,
 } from '@/api/review';
 import { useDictionaryStore } from '@/stores/dictionary';
+import { loadReportType, saveReportType } from '@/composables/useReportTypeSync';
+import { requestCloseTab } from '@/composables/useNavTabs';
 import { errorMessage } from '@/api/invoke';
 import { notifyError, notifySuccess } from '@/utils/feedback';
 import { REPORT_TYPES } from '@/types';
@@ -135,7 +137,8 @@ async function load(): Promise<void> {
     candidate.value = data;
     header.reportName = data.reportName;
     header.hospitalName = data.hospitalName ?? '';
-    header.reportType = asReportType(data.reportType);
+    // 检查类型以候选记录为准；为空时回落到共享偏好，避免两页显示不一致。
+    header.reportType = asReportType(data.reportType) || (await loadReportType());
     header.examinationDate = data.examinationDate ?? '';
     for (const key of Object.keys(resultDrafts)) delete resultDrafts[key];
     for (const item of data.items) resultDrafts[item.id] = item.resultText;
@@ -144,6 +147,12 @@ async function load(): Promise<void> {
   } finally {
     loading.value = false;
   }
+}
+
+/** 从导入页返回时同步那边的检查类型改动。 */
+async function syncReportTypeFromPreference(): Promise<void> {
+  const latest = await loadReportType();
+  if (latest && latest !== header.reportType) header.reportType = latest;
 }
 
 function replaceItem(updated: CandidateItem): void {
@@ -163,6 +172,8 @@ async function saveHeader(): Promise<void> {
       reportType: header.reportType || null,
       examinationDate: header.examinationDate || null,
     });
+    // 同步到共享偏好，导入页下次进入即看到同一检查类型。
+    if (header.reportType) await saveReportType(header.reportType);
     notifySuccess('报告基本信息已保存。');
   } catch (err) {
     notifyError(err);
@@ -265,40 +276,138 @@ function onDictChange(itemId: string): void {
 }
 
 /**
- * 通用检查项目：识别内容仅有结果或图片时，可一键补入候选列表。
- * 按新五类报告类型动态适配：
- * - 检验报告：靠自动解析，不提供快捷添加（空数组 → 按钮隐藏）；
- * - 其余四类：显示该大类下的通用项目。
- * 未识别到类型（历史数据）时展示全部通用项作为兜底。
+ * 快捷添加：始终显示，点击展开完整字典树（大类 → 子类 → 项目）。
+ *
+ * 相比旧实现（按报告类型只给 2–4 个通用项、检验报告直接隐藏），
+ * 现改为全量字典可选并支持搜索，用户可直接定位任意项目。
+ *
+ * 折叠策略：默认全部收起，只显示大类；展开大类后显示其下子类，
+ * 再展开子类才显示项目，避免 80+ 项目一次性平铺难以选择。
+ * 搜索时自动展开命中项所在的大类与子类，保证搜索结果立即可见。
  */
-const QUICK_ITEMS_BY_TYPE: Record<string, string[]> = {
-  检验报告: [],
-  医学影像: ['影像检查', '检查结果', '检查结论'],
-  功能检查: ['心电图诊断', '检查结论'],
-  病理诊断: ['病理诊断', '镜下所见', '免疫组化', '检查结论'],
-  其他检查: ['检查结果', '检查结论'],
-};
-const ALL_QUICK_ITEM_NAMES = [
-  '影像检查',
-  '心电图诊断',
-  '病理诊断',
-  '镜下所见',
-  '免疫组化',
-  '检查结果',
-  '检查结论',
-];
+const quickPickerVisible = ref(false);
+const quickKeyword = ref('');
 
-const quickItems = computed(() => {
-  const reportType = candidate.value?.reportType ?? '';
-  // 检验报告显式返回空数组（隐藏快捷添加）；历史空类型才走兜底。
-  const names = reportType
-    ? (QUICK_ITEMS_BY_TYPE[reportType] ?? ALL_QUICK_ITEM_NAMES)
-    : ALL_QUICK_ITEM_NAMES;
-  return names
-    .map((name) => dictionary.value.find((i) => i.standardName === name))
-    .filter((i): i is ExamItem => Boolean(i))
-    .map((i) => ({ id: i.id, name: i.standardName }));
+interface QuickTreeNode {
+  /** 子分类名（大类下的一级），用于分组标题。 */
+  label: string;
+  items: { id: string; name: string; unit: string }[];
+}
+
+interface QuickTreeGroup {
+  /** 大分类名。 */
+  label: string;
+  children: QuickTreeNode[];
+}
+
+/** 构建完整字典树：大分类 → 子分类 → 项目，并应用搜索过滤。 */
+const quickTree = computed<QuickTreeGroup[]>(() => {
+  const kw = quickKeyword.value.trim().toLowerCase();
+  const cats = categories.value;
+  const byParent = new Map<string, typeof cats>();
+  for (const c of cats) {
+    const key = c.parentId ?? '';
+    const list = byParent.get(key) ?? [];
+    list.push(c);
+    byParent.set(key, list);
+  }
+  const match = (name: string): boolean => !kw || name.toLowerCase().includes(kw);
+
+  const groups: QuickTreeGroup[] = [];
+  for (const big of cats.filter((c) => !c.parentId)) {
+    const subs: QuickTreeNode[] = [];
+    for (const sub of (byParent.get(big.id) ?? []).slice().sort((a, b) => a.sortOrder - b.sortOrder)) {
+      const items = dictionary.value
+        .filter((i) => i.categoryId === sub.id && match(i.standardName))
+        .map((i) => ({ id: i.id, name: i.standardName, unit: i.defaultUnit ?? '' }));
+      if (items.length) subs.push({ label: sub.name, items });
+    }
+    // 大分类下直接挂项目的情况（无子分类）也要展示。
+    const direct = dictionary.value
+      .filter((i) => i.categoryId === big.id && match(i.standardName))
+      .map((i) => ({ id: i.id, name: i.standardName, unit: i.defaultUnit ?? '' }));
+    if (direct.length) subs.unshift({ label: big.name, items: direct });
+    if (subs.length) groups.push({ label: big.name, children: subs });
+  }
+  return groups;
 });
+
+const quickTreeCount = computed(() =>
+  quickTree.value.reduce(
+    (sum, g) => sum + g.children.reduce((s, c) => s + c.items.length, 0),
+    0,
+  ),
+);
+
+/* ---------------------- 折叠状态 ---------------------- */
+
+/** 已展开的大类名集合。 */
+const expandedGroups = ref<Set<string>>(new Set());
+/** 已展开的子类键集合，键为 `大类名/子类名`。 */
+const expandedSubs = ref<Set<string>>(new Set());
+
+const isSearching = computed(() => quickKeyword.value.trim().length > 0);
+
+function subKey(group: string, sub: string): string {
+  return `${group}/${sub}`;
+}
+
+/** 搜索时强制展开所有命中分组，让结果立即可见。 */
+const groupOpen = (label: string): boolean =>
+  isSearching.value || expandedGroups.value.has(label);
+
+const subOpen = (group: string, sub: string): boolean =>
+  isSearching.value || expandedSubs.value.has(subKey(group, sub));
+
+/** 分组下项目总数（用于折叠标题的计数徽标）。 */
+function groupItemCount(group: QuickTreeGroup): number {
+  return group.children.reduce((sum, c) => sum + c.items.length, 0);
+}
+
+function toggleGroup(label: string): void {
+  const next = new Set(expandedGroups.value);
+  if (next.has(label)) next.delete(label);
+  else next.add(label);
+  expandedGroups.value = next;
+}
+
+function toggleSub(group: string, sub: string): void {
+  const key = subKey(group, sub);
+  const next = new Set(expandedSubs.value);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  expandedSubs.value = next;
+}
+
+/** 展开全部 / 全部收起（搜索状态下禁用，避免与强制展开冲突）。 */
+function expandAllGroups(): void {
+  expandedGroups.value = new Set(quickTree.value.map((g) => g.label));
+  const subs = new Set<string>();
+  for (const g of quickTree.value) {
+    for (const s of g.children) subs.add(subKey(g.label, s.label));
+  }
+  expandedSubs.value = subs;
+}
+
+function collapseAllGroups(): void {
+  expandedGroups.value = new Set();
+  expandedSubs.value = new Set();
+}
+
+function openQuickPicker(): void {
+  void refreshDictionary();
+  quickKeyword.value = '';
+  // 打开时全部收起，先让用户看到大类概览。
+  collapseAllGroups();
+  quickPickerVisible.value = true;
+}
+
+function pickQuickItem(itemId: string): void {
+  quickPickerVisible.value = false;
+  const hit = dictionary.value.find((i) => i.id === itemId);
+  if (!hit) return;
+  void onQuickAdd({ id: hit.id, name: hit.standardName });
+}
 
 /**
  * 快捷添加通用项目：复用「补充项目」弹窗并预选对应字典项。
@@ -325,11 +434,6 @@ function onQuickAdd(item: { id: string; name: string; pageNo?: number }): void {
   addDictItemId.value = item.id;
   onDictChange(item.id);
   addVisible.value = true;
-}
-
-function onQuickAddCommand(itemId: string): void {
-  const hit = quickItems.value.find((i) => i.id === itemId);
-  if (hit) void onQuickAdd(hit);
 }
 
 /** 单位展示：识别值缺失时回显已匹配字典项目的定义。 */
@@ -484,6 +588,76 @@ async function removeItem(item: CandidateItem): Promise<void> {
   }
 }
 
+/* ------------------------------ 批量删除选中 ------------------------------ */
+
+/** 表格内用于批量删除的独立选择集，与「已确认」语义分离，互不影响。 */
+const selectedIds = ref<Set<string>>(new Set());
+const deletingSelected = ref(false);
+
+const selectedCount = computed(() => selectedIds.value.size);
+const allSelected = computed(
+  () => totalCount.value > 0 && selectedIds.value.size === totalCount.value,
+);
+
+function isSelected(id: string): boolean {
+  return selectedIds.value.has(id);
+}
+
+function onToggleSelect(id: string, checked: boolean): void {
+  const next = new Set(selectedIds.value);
+  if (checked) next.add(id);
+  else next.delete(id);
+  selectedIds.value = next;
+}
+
+function onToggleSelectAll(checked: boolean): void {
+  selectedIds.value = checked
+    ? new Set((candidate.value?.items ?? []).map((i) => i.id))
+    : new Set();
+}
+
+/**
+ * 批量删除选中候选项目。
+ *
+ * 后端只提供单条删除接口，这里逐条调用并在本地一次性移除；
+ * 任一条失败即停止并提示，已删除的不回滚（与单条删除行为一致）。
+ */
+async function removeSelected(): Promise<void> {
+  const ids = Array.from(selectedIds.value);
+  if (ids.length === 0) return;
+  const names = (candidate.value?.items ?? [])
+    .filter((i) => selectedIds.value.has(i.id))
+    .map((i) => i.itemName);
+  const preview = names.slice(0, 5).join('、') + (names.length > 5 ? ` 等 ${names.length} 项` : '');
+  try {
+    await ElMessageBox.confirm(
+      `确认删除选中的 ${ids.length} 个候选项目？\n\n${preview}\n\n删除后需重新识别或手动补充。`,
+      '删除选中项目',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+  deletingSelected.value = true;
+  try {
+    for (const id of ids) {
+      await deleteCandidateItem(id);
+      delete resultDrafts[id];
+    }
+    if (candidate.value) {
+      candidate.value.items = candidate.value.items.filter((i) => !selectedIds.value.has(i.id));
+    }
+    selectedIds.value = new Set();
+    notifySuccess(`已删除 ${ids.length} 个候选项目。`);
+  } catch (err) {
+    notifyError(err);
+    await load();
+    selectedIds.value = new Set();
+  } finally {
+    deletingSelected.value = false;
+  }
+}
+
 async function confirmAll(): Promise<void> {
   if (totalCount.value === 0) {
     notifyError(new Error('候选项目为空，请先补充检测项目。'));
@@ -509,7 +683,9 @@ async function confirmAll(): Promise<void> {
     notifySuccess(
       `已保存为正式报告：${outcome.resultCount} 个检测项目，其中 ${outcome.abnormalCount} 项异常。`,
     );
-    await router.replace({ name: 'report-detail', params: { id: outcome.reportId } });
+    // 候选已终结：先请求关闭本页标签，再回到导入页继续下一份。
+    requestCloseTab(route.path);
+    await router.replace({ name: 'import' });
   } catch (err) {
     notifyError(err);
   } finally {
@@ -530,6 +706,7 @@ async function discard(): Promise<void> {
   try {
     await discardCandidate(candidateId.value);
     notifySuccess('已丢弃本次识别结果。');
+    requestCloseTab(route.path);
     router.replace({ name: 'import' });
   } catch (err) {
     notifyError(err);
@@ -579,10 +756,15 @@ async function rematchIfDictionaryChanged(): Promise<void> {
 
 function onWindowFocus(): void {
   void refreshDictionary();
+  // 导入页可能修改了检查类型，聚焦时同步过来。
+  void syncReportTypeFromPreference();
 }
 
 function onVisibilityChange(): void {
-  if (document.visibilityState === 'visible') void refreshDictionary();
+  if (document.visibilityState === 'visible') {
+    void refreshDictionary();
+    void syncReportTypeFromPreference();
+  }
 }
 
 onMounted(async () => {
@@ -643,7 +825,7 @@ watch(
         <section class="ht-card left">
           <ReportPreview
             :candidate-id="candidateId"
-            :quick-items="quickItems"
+            :quick-items="[]"
             @quick-add="onQuickAdd"
           />
         </section>
@@ -701,20 +883,19 @@ watch(
             >
               全选
             </el-checkbox>
-            <el-dropdown v-if="quickItems.length" @command="onQuickAddCommand">
-              <el-button size="small">快捷添加</el-button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item
-                    v-for="item in quickItems"
-                    :key="item.id"
-                    :command="item.id"
-                  >
-                    {{ item.name }}
-                  </el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <el-button size="small" @click="openQuickPicker">
+              <SvgIcon name="plus" :size="14" style="margin-right: 4px" />快捷添加
+            </el-button>
+            <el-button
+              size="small"
+              type="danger"
+              plain
+              :disabled="selectedCount === 0"
+              :loading="deletingSelected"
+              @click="removeSelected"
+            >
+              删除选中{{ selectedCount ? `（${selectedCount}）` : '' }}
+            </el-button>
             <el-button size="small" @click="openAdd">
               <SvgIcon name="plus" :size="14" style="margin-right: 4px" />补充项目
             </el-button>
@@ -724,13 +905,24 @@ watch(
             :data="candidate?.items ?? []"
             size="small"
             max-height="440"
-            :empty-text="
-              quickItems.length
-                ? '未识别到检测项目，可使用“快捷添加”补入通用项目，或点击“补充项目”手动录入'
-                : '未识别到检测项目，请点击“补充项目”手动录入'
-            "
+            empty-text="未识别到检测项目，可使用“快捷添加”从字典中选择，或点击“补充项目”手动录入"
           >
             <el-table-column width="46" align="center">
+              <template #header>
+                <el-checkbox
+                  :model-value="allSelected"
+                  :disabled="totalCount === 0"
+                  @change="onToggleSelectAll"
+                />
+              </template>
+              <template #default="{ row }">
+                <el-checkbox
+                  :model-value="isSelected(row.id)"
+                  @change="onToggleSelect(row.id, $event)"
+                />
+              </template>
+            </el-table-column>
+            <el-table-column width="46" align="center" label="确认">
               <template #default="{ row }">
                 <el-checkbox
                   :model-value="row.confirmed"
@@ -802,6 +994,88 @@ watch(
         </section>
       </template>
     </SplitView>
+
+    <el-dialog v-model="quickPickerVisible" title="快捷添加检测项目" width="560px" destroy-on-close>
+      <el-input
+        v-model="quickKeyword"
+        placeholder="搜索项目名称 / 缩写…"
+        clearable
+        style="margin-bottom: 10px"
+      />
+      <div class="quick-toolbar">
+        <span class="quick-total">共 {{ quickTreeCount }} 个项目</span>
+        <span class="quick-actions">
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :disabled="isSearching"
+            @click="expandAllGroups"
+          >展开全部</el-button>
+          <el-button
+            link
+            type="primary"
+            size="small"
+            :disabled="isSearching"
+            @click="collapseAllGroups"
+          >全部收起</el-button>
+        </span>
+      </div>
+      <div class="quick-tree">
+        <div v-for="group in quickTree" :key="group.label" class="quick-group-block">
+          <!-- 大分类：折叠头 -->
+          <div
+            class="quick-group"
+            :class="{ open: groupOpen(group.label) }"
+            role="button"
+            :aria-expanded="groupOpen(group.label)"
+            @click="toggleGroup(group.label)"
+          >
+            <span class="quick-caret">›</span>
+            <span class="quick-group-name">{{ group.label }}</span>
+            <span class="quick-count">{{ groupItemCount(group) }}</span>
+          </div>
+
+          <div v-show="groupOpen(group.label)" class="quick-group-body">
+            <template v-for="sub in group.children" :key="`${group.label}-${sub.label}`">
+              <!-- 子分类：折叠头 -->
+              <div
+                class="quick-sub"
+                :class="{ open: subOpen(group.label, sub.label) }"
+                role="button"
+                :aria-expanded="subOpen(group.label, sub.label)"
+                @click.stop="toggleSub(group.label, sub.label)"
+              >
+                <span class="quick-caret">›</span>
+                <span>{{ sub.label }}</span>
+                <span class="quick-count">{{ sub.items.length }}</span>
+              </div>
+
+              <div v-show="subOpen(group.label, sub.label)" class="quick-sub-body">
+                <div
+                  v-for="item in sub.items"
+                  :key="item.id"
+                  class="quick-item"
+                  @click.stop="pickQuickItem(item.id)"
+                >
+                  <span>{{ item.name }}</span>
+                  <span class="quick-unit">{{ item.unit || '—' }}</span>
+                </div>
+              </div>
+            </template>
+          </div>
+        </div>
+        <p v-if="quickTreeCount === 0" class="quick-empty">
+          未找到匹配项目；可在「检查字典」页面新增后再试。
+        </p>
+      </div>
+      <template #footer>
+        <span class="quick-hint">
+          {{ isSearching ? '搜索中已自动展开匹配项' : '点击大类 / 子类展开，点击项目即可补充' }}
+        </span>
+        <el-button @click="quickPickerVisible = false">取消</el-button>
+      </template>
+    </el-dialog>
 
     <el-dialog v-model="addVisible" title="补充检测项目" width="520px" destroy-on-close>
       <el-form label-width="88px">
@@ -946,6 +1220,158 @@ watch(
 </template>
 
 <style scoped>
+/* 快捷添加字典树 */
+.quick-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.quick-total {
+  font-size: 12px;
+  color: var(--ht-text-3, #9ca3af);
+}
+
+.quick-actions {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.quick-tree {
+  max-height: 400px;
+  overflow: auto;
+  padding-right: 4px;
+}
+
+/* 大分类折叠头：整行可点，悬停高亮，展开时文字变主题色 */
+.quick-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 8px;
+  border-radius: 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ht-text, #374151);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.quick-group:hover {
+  background: var(--ht-surface-muted, rgba(148, 163, 184, 0.12));
+}
+
+.quick-group.open {
+  color: var(--ht-primary, #5b8def);
+}
+
+.quick-group-name {
+  flex: 1;
+  text-align: left;
+}
+
+/* 折叠箭头：收起时指向右，展开时旋转 90° 指向下 */
+.quick-caret {
+  flex: 0 0 12px;
+  width: 12px;
+  font-size: 14px;
+  line-height: 1;
+  color: var(--ht-text-3, #9ca3af);
+  transition: transform 0.2s ease, color 0.15s ease;
+}
+
+.quick-group.open .quick-caret,
+.quick-sub.open .quick-caret {
+  transform: rotate(90deg);
+  color: var(--ht-primary, #5b8def);
+}
+
+.quick-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ht-text-3, #9ca3af);
+  background: var(--ht-surface-muted, rgba(148, 163, 184, 0.14));
+  border-radius: 9px;
+  padding: 1px 7px;
+  min-width: 22px;
+  text-align: center;
+}
+
+.quick-group-body {
+  padding-left: 10px;
+}
+
+/* 子分类折叠头 */
+.quick-sub {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+  color: var(--ht-text-2, #6b7280);
+  cursor: pointer;
+  user-select: none;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.quick-sub:hover {
+  background: var(--ht-surface-muted, rgba(148, 163, 184, 0.1));
+}
+
+.quick-sub.open {
+  color: var(--ht-primary, #5b8def);
+}
+
+.quick-sub > span:nth-child(2) {
+  flex: 1;
+  text-align: left;
+}
+
+.quick-sub-body {
+  padding-left: 16px;
+}
+
+.quick-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+  color: var(--ht-text, #374151);
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.quick-item:hover {
+  background: var(--ht-primary-weak, rgba(91, 141, 239, 0.14));
+  color: var(--ht-primary, #5b8def);
+}
+
+.quick-unit {
+  font-size: 11.5px;
+  color: var(--ht-text-3, #9ca3af);
+}
+
+.quick-empty {
+  text-align: center;
+  color: var(--ht-text-3, #9ca3af);
+  font-size: 12.5px;
+  padding: 18px 0;
+  margin: 0;
+}
+
+.quick-hint {
+  float: left;
+  font-size: 12px;
+  color: var(--ht-text-3, #9ca3af);
+  line-height: 32px;
+}
+
 .review-page {
   padding: 16px 20px 28px;
   height: 100%;

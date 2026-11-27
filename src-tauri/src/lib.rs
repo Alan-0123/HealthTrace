@@ -108,6 +108,8 @@ pub fn run() {
             commands::settings::get_settings,
             commands::settings::update_settings,
             commands::settings::export_plain_copy,
+            commands::settings::get_report_type_preference,
+            commands::settings::set_report_type_preference,
         ])
         .run(tauri::generate_context!())
         .expect("康迹 HealthTrace 启动失败");

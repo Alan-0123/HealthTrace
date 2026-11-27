@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { open } from '@tauri-apps/plugin-dialog';
 import { ElMessageBox } from 'element-plus';
@@ -13,6 +13,7 @@ import {
 } from '@/api/import';
 import { getPendingCandidates } from '@/api/review';
 import { useSessionStore } from '@/stores/session';
+import { loadReportType, saveReportType } from '@/composables/useReportTypeSync';
 import { notifyError, notifySuccess } from '@/utils/feedback';
 import { errorMessage } from '@/api/invoke';
 import { formatDateTime, importStatusLabel, statusTagType } from '@/utils/format';
@@ -125,12 +126,30 @@ async function removeJob(row: ImportJobRow): Promise<void> {
 
 onMounted(async () => {
   memberId.value = session.currentMemberId;
+  // 检查类型与复核页共用同一份持久化偏好，进入页面即读取最新值。
+  reportType.value = await loadReportType();
   try {
     ocrAvailable.value = await getOcrAvailability();
   } catch {
     ocrAvailable.value = false;
   }
   await refresh();
+  // 从复核页返回时窗口重新聚焦，再次读取以同步那边的修改。
+  window.addEventListener('focus', syncReportType);
+});
+
+onUnmounted(() => {
+  window.removeEventListener('focus', syncReportType);
+});
+
+async function syncReportType(): Promise<void> {
+  const latest = await loadReportType();
+  if (latest !== reportType.value) reportType.value = latest;
+}
+
+watch(reportType, async (value) => {
+  // 用户在此页改动时写回共享偏好，复核页会读到同一值。
+  await saveReportType(value);
 });
 
 watch(
@@ -176,7 +195,7 @@ watch(
           还没有家庭成员，请先到「家庭成员」页面新增建档对象。
         </p>
         <p v-else class="ht-muted" style="margin-top: 10px">
-          报告将严格归属到所选成员；检查类型可在复核时修改，识别到的细分名称会保留在报告名称中。
+          报告将严格归属到所选成员；检查类型与复核页保持同步，任一页修改都会更新另一页。识别到的细分名称会保留在报告名称中。
         </p>
       </PanelCard>
 

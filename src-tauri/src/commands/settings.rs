@@ -115,3 +115,28 @@ pub fn export_plain_copy(
     let target = Path::new(&out_path);
     export_service::export_plain_copy(state.data_dir(), &password, target)
 }
+
+/// 读取「检查类型」偏好：导入页与复核页共用同一份值，实现双向同步。
+///
+/// 存于 `system_config` 的 `default_report_type`，非法值回退为检验报告。
+#[tauri::command]
+pub fn get_report_type_preference(state: State<'_, Arc<AppState>>) -> AppResult<String> {
+    state.with_db(|conn| {
+        Ok(config::get(conn, "default_report_type")?
+            .filter(|v| crate::utils::is_report_type(v))
+            .unwrap_or_else(|| "检验报告".to_string()))
+    })
+}
+
+/// 写入「检查类型」偏好，供另一页面读取同步。
+#[tauri::command]
+pub fn set_report_type_preference(
+    state: State<'_, Arc<AppState>>,
+    report_type: String,
+) -> AppResult<String> {
+    let normalized = crate::utils::normalize_report_type(Some(&report_type)).to_string();
+    state.with_db(|conn| {
+        config::set(conn, "default_report_type", &normalized)?;
+        Ok(normalized.clone())
+    })
+}
