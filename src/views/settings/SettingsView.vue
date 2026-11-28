@@ -2,6 +2,8 @@
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { open, save } from '@tauri-apps/plugin-dialog';
+import { relaunch } from '@tauri-apps/plugin-process';
+import { check } from '@tauri-apps/plugin-updater';
 import { ElMessageBox } from 'element-plus';
 import PanelCard from '@/components/PanelCard.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
@@ -37,6 +39,12 @@ const passwordError = ref('');
 const exporting = ref(false);
 const exportPassword = ref('');
 const exportError = ref('');
+
+type AppUpdate = Awaited<ReturnType<typeof check>>;
+const updating = ref(false);
+const updateStatus = ref('检查 GitHub Releases 上的新版本');
+const updatePercent = ref(0);
+const pendingUpdate = ref<AppUpdate>(null);
 
 const lockOptions = [
   { value: 5, label: '5 分钟' },
@@ -278,7 +286,60 @@ async function lockNow(): Promise<void> {
   }
 }
 
-onMounted(load);
+async function checkForUpdate(silent = false): Promise<void> {
+  if (updating.value) return;
+  updating.value = true;
+  updatePercent.value = 0;
+  updateStatus.value = '正在检查更新…';
+  try {
+    const update = await check();
+    pendingUpdate.value = update;
+    if (!update) {
+      updateStatus.value = '当前已是最新版本';
+      if (!silent) notifySuccess('当前已是最新版本。');
+      return;
+    }
+    updateStatus.value = `发现新版本 ${update.version}`;
+    if (silent) return;
+
+    const confirmed = await ElMessageBox.confirm(
+      `发现新版本 ${update.version}。下载并安装期间应用会关闭，是否继续？`,
+      '应用更新',
+      { confirmButtonText: '立即更新', cancelButtonText: '稍后再说', type: 'info' },
+    )
+      .then(() => true)
+      .catch(() => false);
+    if (!confirmed) return;
+
+    let contentLength = 0;
+    let downloaded = 0;
+    updateStatus.value = '正在下载更新…';
+    await update.downloadAndInstall((event) => {
+      if (event.event === 'Started') {
+        contentLength = event.data.contentLength ?? 0;
+      } else if (event.event === 'Progress') {
+        downloaded += event.data.chunkLength ?? 0;
+        updatePercent.value = contentLength > 0 ? Math.min(99, Math.round((downloaded / contentLength) * 100)) : 0;
+        updateStatus.value = `正在下载更新… ${updatePercent.value}%`;
+      } else if (event.event === 'Finished') {
+        updatePercent.value = 100;
+        updateStatus.value = '更新已下载，正在安装…';
+      }
+    });
+    notifySuccess('更新已安装，应用即将重启。');
+    await relaunch();
+  } catch (err) {
+    updateStatus.value = '更新失败，请稍后重试';
+    notifyError(err);
+  } finally {
+    updating.value = false;
+  }
+}
+
+onMounted(() => {
+  void load();
+  if (!import.meta.env.DEV) void checkForUpdate(true);
+});
 </script>
 
 <template>
@@ -558,6 +619,21 @@ onMounted(load);
           <span class="v">{{ settings?.offlineGuarantee ? 'Windows 本地桌面 / 离线' : '—' }}</span>
         </div>
       </div>
+      <div class="update-row">
+        <div class="update-copy">
+          <strong>应用更新</strong>
+          <span>{{ updateStatus }}</span>
+          <el-progress
+            v-if="updating && updatePercent > 0"
+            :percentage="updatePercent"
+            :stroke-width="6"
+            style="margin-top: 8px; max-width: 320px"
+          />
+        </div>
+        <el-button type="primary" :loading="updating" @click="checkForUpdate(false)">
+          {{ updating ? '处理中' : '检查更新' }}
+        </el-button>
+      </div>
     </PanelCard>
   </div>
 </template>
@@ -786,6 +862,29 @@ onMounted(load);
 
 .meta-item .v {
   font-size: 12.5px;
+}
+
+.update-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--ht-border, rgba(148, 163, 184, 0.25));
+}
+
+.update-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12.5px;
+  color: var(--ht-text-2, #6b7280);
+}
+
+.update-copy strong {
+  font-size: 13px;
+  color: var(--ht-text, #374151);
 }
 
 .password-form {

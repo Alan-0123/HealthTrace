@@ -105,6 +105,72 @@ const filteredItems = computed(() => {
     });
 });
 
+/* ------------------------------ 项目列表排序 ------------------------------ */
+
+type ItemSortColumn =
+  | 'standardName'
+  | 'abbreviation'
+  | 'aliases'
+  | 'defaultUnit'
+  | 'reference'
+  | 'resultType'
+  | 'categoryName';
+type ItemSortOrder = 'ascending' | 'descending' | null;
+
+const sortColumn = ref<ItemSortColumn>('standardName');
+const sortOrder = ref<ItemSortOrder>('ascending');
+const zhCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+
+function sortableText(value: string | null | undefined): string {
+  return (value ?? '').trim().toLowerCase();
+}
+
+function itemSortValue(item: ExamItem, column: ItemSortColumn): string {
+  switch (column) {
+    case 'standardName':
+      return sortableText(item.standardName);
+    case 'abbreviation':
+      return sortableText(item.abbreviation);
+    case 'aliases':
+      return sortableText(item.aliases.join('，'));
+    case 'defaultUnit':
+      return sortableText(item.defaultUnit);
+    case 'reference':
+      return sortableText(
+        item.defaultReferenceText ??
+          (item.defaultReferenceMin !== null || item.defaultReferenceMax !== null
+            ? `${item.defaultReferenceMin ?? ''}-${item.defaultReferenceMax ?? ''}`
+            : ''),
+      );
+    case 'resultType':
+      return sortableText(item.resultType);
+    case 'categoryName':
+      return sortableText(item.categoryName);
+  }
+}
+
+const sortedItems = computed(() => {
+  const order = sortOrder.value;
+  if (!order) return filteredItems.value;
+  const direction = order === 'ascending' ? 1 : -1;
+  const column = sortColumn.value;
+  return [...filteredItems.value].sort((a, b) => {
+    const cmp = zhCollator.compare(itemSortValue(a, column), itemSortValue(b, column));
+    return cmp === 0 ? 0 : cmp * direction;
+  });
+});
+
+function onItemSortChange({
+  prop,
+  order,
+}: {
+  prop: string;
+  order: ItemSortOrder;
+}): void {
+  sortColumn.value = (prop || 'standardName') as ItemSortColumn;
+  sortOrder.value = order;
+}
+
 const editingCategoryName = computed(
   () => categories.value.find((c) => c.id === selectedCategoryId.value)?.name ?? '',
 );
@@ -574,27 +640,46 @@ onMounted(load);
           >
             <template #prefix><SvgIcon name="search" :size="14" /></template>
           </el-input>
-          <span class="hint">共 {{ filteredItems.length }} 个项目</span>
+          <span class="hint">共 {{ filteredItems.length }} 个项目 · 点击列名排序</span>
         </div>
 
-        <el-table :data="filteredItems" size="small" v-loading="loading" max-height="560">
-          <el-table-column prop="standardName" label="标准名" min-width="130" show-overflow-tooltip />
-          <el-table-column prop="abbreviation" label="缩写" width="84" show-overflow-tooltip />
-          <el-table-column label="别名" min-width="130" show-overflow-tooltip>
+        <el-table
+          :data="sortedItems"
+          size="small"
+          v-loading="loading"
+          max-height="560"
+          :default-sort="{ prop: sortColumn, order: sortOrder }"
+          @sort-change="onItemSortChange"
+        >
+          <el-table-column
+            prop="standardName"
+            label="标准名"
+            min-width="130"
+            show-overflow-tooltip
+            sortable="custom"
+          />
+          <el-table-column
+            prop="abbreviation"
+            label="缩写"
+            width="84"
+            show-overflow-tooltip
+            sortable="custom"
+          />
+          <el-table-column prop="aliases" label="别名" min-width="130" show-overflow-tooltip sortable="custom">
             <template #default="{ row }">
               {{ row.aliases.length ? row.aliases.join('，') : '—' }}
             </template>
           </el-table-column>
-          <el-table-column label="单位" width="80">
+          <el-table-column prop="defaultUnit" label="单位" width="80" sortable="custom">
             <template #default="{ row }">{{ row.defaultUnit || '—' }}</template>
           </el-table-column>
-          <el-table-column label="参考范围" width="120" show-overflow-tooltip>
+          <el-table-column prop="reference" label="参考范围" width="120" show-overflow-tooltip sortable="custom">
             <template #default="{ row }">{{ referenceLabel(row) }}</template>
           </el-table-column>
-          <el-table-column label="类型" width="64">
+          <el-table-column prop="resultType" label="类型" width="64" sortable="custom">
             <template #default="{ row }">{{ resultTypeLabel(row.resultType) }}</template>
           </el-table-column>
-          <el-table-column prop="categoryName" label="分类" width="96" />
+          <el-table-column prop="categoryName" label="分类" width="96" sortable="custom" />
           <el-table-column label="操作" width="104" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
