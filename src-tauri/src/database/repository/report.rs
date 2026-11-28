@@ -17,9 +17,10 @@ SELECT r.id, r.member_id, m.name, r.report_name, r.hospital_name, r.report_type,
        (SELECT COUNT(*) FROM examination_result e WHERE e.report_id = r.id),
        (SELECT COUNT(*) FROM examination_result e
           WHERE e.report_id = r.id AND e.abnormal_status IN ('high','low','abnormal')),
-       r.created_at, r.updated_at
+       r.created_at, r.updated_at, r.category_id, c.name
 FROM medical_report r
-JOIN family_member m ON m.id = r.member_id";
+JOIN family_member m ON m.id = r.member_id
+LEFT JOIN examination_category c ON c.id = r.category_id";
 
 fn map_report(row: &Row<'_>) -> rusqlite::Result<MedicalReport> {
     Ok(MedicalReport {
@@ -39,6 +40,8 @@ fn map_report(row: &Row<'_>) -> rusqlite::Result<MedicalReport> {
         abnormal_count: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        category_id: row.get(16)?,
+        category_name: row.get(17)?,
     })
 }
 
@@ -258,6 +261,7 @@ pub struct NewReport<'a> {
     pub report_type: Option<String>,
     pub examination_date: Option<String>,
     pub file_hash: Option<String>,
+    pub category_id: Option<&'a str>,
     pub import_status: &'a str,
     pub review_status: &'a str,
 }
@@ -266,13 +270,24 @@ pub fn create(conn: &Connection, new: &NewReport<'_>) -> AppResult<String> {
     if super::member::get(conn, new.member_id)?.is_none() {
         return Err(AppError::not_found("所属家庭成员不存在。"));
     }
+    if let Some(category_id) = new.category_id.filter(|v| !v.trim().is_empty()) {
+        let exists: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM examination_category WHERE id = ?1)",
+            [category_id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(AppError::validation("报告所属分类不存在或已被删除。"));
+        }
+    }
     let id = utils::new_id();
     let now = utils::now_ms();
     conn.execute(
         "INSERT INTO medical_report
          (id, member_id, report_name, hospital_name, report_type, examination_date,
-          report_file_id, import_status, review_status, remark, file_hash, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, NULL, ?9, ?10, ?10)",
+          report_file_id, import_status, review_status, remark, file_hash, category_id,
+          created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, ?7, ?8, NULL, ?9, ?10, ?11, ?11)",
         params![
             id,
             new.member_id,
@@ -283,6 +298,7 @@ pub fn create(conn: &Connection, new: &NewReport<'_>) -> AppResult<String> {
             new.import_status,
             new.review_status,
             new.file_hash,
+            new.category_id,
             now
         ],
     )?;
@@ -370,6 +386,33 @@ pub fn update(conn: &Connection, report_id: &str, input: &ReportUpdateInput) -> 
         "UPDATE examination_result SET test_date = (SELECT examination_date FROM medical_report WHERE id = ?1)
          WHERE report_id = ?1",
         [report_id],
+    )?;
+    Ok(())
+}
+
+/// 设置报告所属子分类；传 None 表示清空分类。
+pub fn set_category(
+    conn: &Connection,
+    report_id: &str,
+    category_id: Option<&str>,
+) -> AppResult<()> {
+    if get(conn, report_id)?.is_none() {
+        return Err(AppError::not_found("报告不存在或已被删除。"));
+    }
+    let next = category_id.map(str::trim).filter(|v| !v.is_empty());
+    if let Some(id) = next {
+        let exists: i64 = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM examination_category WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?;
+        if exists == 0 {
+            return Err(AppError::validation("所选分类不存在或已被删除。"));
+        }
+    }
+    conn.execute(
+        "UPDATE medical_report SET category_id = ?1, updated_at = ?2 WHERE id = ?3",
+        params![next, utils::now_ms(), report_id],
     )?;
     Ok(())
 }
@@ -638,5 +681,25 @@ mod export_tests {
         assert_eq!(list(&conn, &yes).unwrap().1, 1);
         assert_eq!(list(&conn, &no).unwrap().1, 1);
         assert_eq!(list(&conn, &ReportQuery::default()).unwrap().1, 2);
+    }
+
+    #[test]
+    fn set_category_updates_report_level_classification() {
+        let conn = setup();
+        let cat: String = conn
+            .query_row("SELECT id FROM examination_category LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+
+        set_category(&conn, "r1", Some(&cat)).unwrap();
+        let row = get(&conn, "r1").unwrap().unwrap();
+        assert_eq!(row.category_id.as_deref(), Some(cat.as_str()));
+        assert!(row.category_name.is_some(), "分类名应随 JOIN 一起返回");
+
+        set_category(&conn, "r1", None).unwrap();
+        assert_eq!(get(&conn, "r1").unwrap().unwrap().category_id, None);
+        assert!(
+            set_category(&conn, "r1", Some("cat_missing")).is_err(),
+            "不存在的分类必须拒绝"
+        );
     }
 }

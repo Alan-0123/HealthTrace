@@ -81,6 +81,8 @@ export interface MedicalReport {
   importStatus: string;
   reviewStatus: string;
   remark: string | null;
+  categoryId: string | null;
+  categoryName: string | null;
   fileType: string | null;
   itemCount: number;
   abnormalCount: number;
@@ -487,6 +489,7 @@ export interface StatsOverview {
   yearly: NameCount[];
   monthly: MonthPoint[];
   byType: NameCount[];
+  byCategory: NameCount[];
   byHospital: NameCount[];
   abnormalRanking: NameCount[];
 }

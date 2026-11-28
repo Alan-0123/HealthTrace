@@ -5,7 +5,7 @@
 use crate::errors::{AppError, AppResult};
 use crate::models::PdfSidecarResult;
 use lopdf::Object;
-use regex::Regex;
+use regex::{Captures, Regex};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -83,6 +83,14 @@ pub fn normalize_pdf_text(text: &str) -> String {
     static LEAD_CJK: OnceLock<Regex> = OnceLock::new();
     static DIGIT_LETTER: OnceLock<Regex> = OnceLock::new();
     static CODE_DIGIT: OnceLock<Regex> = OnceLock::new();
+    static CODE_TOKEN: OnceLock<Regex> = OnceLock::new();
+
+    let code_token = CODE_TOKEN.get_or_init(|| {
+        // 保护含数字的实验室代号（CD14-CD11b+、HbA1c、B12 等），
+        // 避免下面的 digit_letter / code_digit 把它们拆散。
+        Regex::new(r"[A-Za-z]{1,6}\d+(?:[-+]?[A-Za-z0-9]+)*\+?").expect("code token regex")
+    });
+    let mut protected: Vec<String> = Vec::new();
 
     let cjk_lead = CJK_LEAD.get_or_init(|| {
         Regex::new(r"([\p{Han}])([A-Za-z0-9(#])").expect("cjk lead regex")
@@ -99,6 +107,12 @@ pub fn normalize_pdf_text(text: &str) -> String {
         CLOSE_DIGIT.get_or_init(|| Regex::new(r"([)#%）])(\d)").expect("close digit regex"));
 
     let normalized = text.replace('\u{000c}', "\n");
+    let normalized = code_token
+        .replace_all(&normalized, |caps: &Captures| {
+            protected.push(caps[0].to_string());
+            format!("\u{0001}{}\u{0001}", protected.len() - 1)
+        })
+        .to_string();
     let normalized = cjk_lead.replace_all(&normalized, "$1 $2").to_string();
     let normalized = lead_cjk.replace_all(&normalized, "$1 $2").to_string();
     let normalized = digit_letter.replace_all(&normalized, "$1 $2").to_string();
@@ -165,7 +179,11 @@ pub fn normalize_pdf_text(text: &str) -> String {
         }
         out.push(text);
     }
-    out.join("\n")
+    let mut result = out.join("\n");
+    for (index, token) in protected.iter().enumerate() {
+        result = result.replace(&format!("\u{0001}{index}\u{0001}"), token);
+    }
+    result
 }
 
 /// 按页提取并归一化 PDF 文本层，保留真实页码（多页报告不再全部记为第 1 页）。
@@ -444,6 +462,48 @@ mod tests {
         let raw = include_str!("../../../tests/fixtures/urine_routine_pdfplumber.txt");
         let parsed = parse_report(&normalize_pdf_text(raw), 1, &[]);
         assert_eq!(parsed.items.len(), 25);
+    }
+
+    /// 真实流式报告：归一化不得拆散 CD 代号，8 项必须全部进入候选。
+    #[test]
+    fn native_flow_cytometry_text_parses_all_items() {
+        let raw = include_str!("../../../tests/fixtures/flow_cytometry_pdfplumber.txt");
+        let parsed = parse_report(&normalize_pdf_text(raw), 1, &[]);
+        assert_eq!(parsed.items.len(), 8);
+        assert_eq!(parsed.items[0].code.as_deref(), Some("CD14-CD11b+"));
+        assert_eq!(parsed.items[7].code.as_deref(), Some("LY"));
+    }
+
+    /// NK 细胞杀伤活性报告：12 项都应能解析，代号以 CD3+/NK+/NKT+ 开头。
+    #[test]
+    fn native_nk_activity_text_parses_all_items() {
+        let raw = include_str!("../../../tests/fixtures/nk_activity_pdfplumber.txt");
+        let normalized = normalize_pdf_text(raw);
+        let parsed = parse_report(&normalized, 1, &[]);
+        assert_eq!(
+            parsed.items.len(),
+            12,
+            "{:?}",
+            parsed
+                .items
+                .iter()
+                .map(|i| (i.code.as_deref(), i.name.as_str(), i.result_text.as_str()))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(parsed.items[0].code.as_deref(), Some("CD3+"));
+        assert_eq!(parsed.items[4].code.as_deref(), Some("NK+"));
+    }
+
+    /// PTH 报告：异常箭头在结果前（PTH 甲状旁腺素 ↑ 122.6 12--88pg/mL）。
+    #[test]
+    fn native_pth_text_parses_leading_arrow_result() {
+        let raw = include_str!("../../../tests/fixtures/pth_pdfplumber.txt");
+        let parsed = parse_report(&normalize_pdf_text(raw), 1, &[]);
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].code.as_deref(), Some("PTH"));
+        assert_eq!(parsed.items[0].name, "甲状旁腺素");
+        assert_eq!(parsed.items[0].result_text, "122.6");
+        assert_eq!(parsed.items[0].abnormal_status, "high");
     }
 
     #[test]

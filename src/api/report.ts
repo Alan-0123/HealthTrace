@@ -27,6 +27,11 @@ export function updateReport(
   return call<MedicalReport>('update_report', { reportId, data });
 }
 
+/** 设置报告所属子分类；传 null 表示清空分类。 */
+export function setReportCategory(reportId: string, categoryId: string | null): Promise<MedicalReport> {
+  return call<MedicalReport>('set_report_category', { reportId, categoryId });
+}
+
 export function deleteReport(reportId: string): Promise<void> {
   return call<void>('delete_report', { reportId });
 }

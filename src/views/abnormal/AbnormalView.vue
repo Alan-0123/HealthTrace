@@ -7,6 +7,7 @@ import AbnormalPill from '@/components/AbnormalPill.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import { getAbnormalDetail, getAbnormalList, getIndicatorOptions } from '@/api/statistics';
 import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
 import { notifyError } from '@/utils/feedback';
 import { formatDate } from '@/utils/format';
 import type { AbnormalityDetail, AbnormalRow, IndicatorOption, TrendSeries } from '@/types';
@@ -113,6 +114,10 @@ watch(
     await load();
   },
 );
+
+watch(dataVersion, () => {
+  if (session.unlocked) void load();
+});
 </script>
 
 <template>

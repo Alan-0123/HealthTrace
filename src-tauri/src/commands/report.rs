@@ -53,6 +53,19 @@ pub fn update_report(
     })
 }
 
+/// 设置报告的所属子分类；categoryId 为 null 表示清空。
+#[tauri::command]
+pub fn set_report_category(
+    state: State<'_, Arc<AppState>>,
+    report_id: String,
+    category_id: Option<String>,
+) -> AppResult<MedicalReport> {
+    state.with_db(|conn| {
+        repo::set_category(conn, &report_id, category_id.as_deref())?;
+        repo::get(conn, &report_id)?.ok_or_else(|| AppError::not_found("报告不存在。"))
+    })
+}
+
 #[tauri::command]
 pub fn delete_report(state: State<'_, Arc<AppState>>, report_id: String) -> AppResult<()> {
     let vault = state.vault_dir();

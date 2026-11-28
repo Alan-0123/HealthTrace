@@ -91,6 +91,8 @@ pub struct MedicalReport {
     pub import_status: String,
     pub review_status: String,
     pub remark: Option<String>,
+    pub category_id: Option<String>,
+    pub category_name: Option<String>,
     pub file_type: Option<String>,
     pub item_count: i64,
     pub abnormal_count: i64,
@@ -556,13 +558,15 @@ pub struct TrendSeries {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StatsOverview {    pub scope_label: String,
+pub struct StatsOverview {
+    pub scope_label: String,
     pub total_reports: i64,
     pub total_items: i64,
     pub total_abnormal: i64,
     pub yearly: Vec<NameCount>,
     pub monthly: Vec<MonthPoint>,
     pub by_type: Vec<NameCount>,
+    pub by_category: Vec<NameCount>,
     pub by_hospital: Vec<NameCount>,
     pub abnormal_ranking: Vec<NameCount>,
 }

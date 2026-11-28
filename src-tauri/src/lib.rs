@@ -54,6 +54,7 @@ pub fn run() {
             commands::report::get_report_list,
             commands::report::get_report_detail,
             commands::report::update_report,
+            commands::report::set_report_category,
             commands::report::delete_report,
             commands::report::get_report_file,
             commands::report::get_report_filter_options,

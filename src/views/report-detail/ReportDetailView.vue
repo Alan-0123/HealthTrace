@@ -7,7 +7,8 @@ import ReportPreview from '@/components/ReportPreview.vue';
 import SplitView from '@/components/SplitView.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import AbnormalPill from '@/components/AbnormalPill.vue';
-import { deleteReport, getReportDetail, updateReport } from '@/api/report';
+import { deleteReport, getReportDetail, setReportCategory, updateReport } from '@/api/report';
+import { useDictionaryStore } from '@/stores/dictionary';
 import { errorMessage } from '@/api/invoke';
 import { notifyError, notifySuccess } from '@/utils/feedback';
 import { formatDate, formatDateTime, formatFileSize } from '@/utils/format';
@@ -18,6 +19,7 @@ const route = useRoute();
 const router = useRouter();
 
 const reportId = computed(() => String(route.params.id ?? ''));
+const dictStore = useDictionaryStore();
 const detail = ref<ReportDetail | null>(null);
 const loading = ref(false);
 const loadError = ref('');
@@ -31,6 +33,7 @@ const editForm = reactive({
   reportType: '' as ReportType | '',
   examinationDate: '',
   remark: '',
+  categoryId: '',
 });
 
 function asReportType(value: string | null | undefined): ReportType | '' {
@@ -43,6 +46,23 @@ const categories = computed(() => {
     set.add(row.categoryName ?? '未分类');
   }
   return ['all', ...Array.from(set)];
+});
+
+/** 报告所属分类下拉：显示「大分类 / 子分类」完整路径，避免只看到重名子类。 */
+const categoryOptions = computed(() => {
+  const cats = dictStore.categories;
+  const byId = new Map(cats.map((c) => [c.id, c]));
+  return cats
+    .slice()
+    .sort((a, b) => {
+      const pa = a.parentId ? byId.get(a.parentId)?.name ?? '' : '';
+      const pb = b.parentId ? byId.get(b.parentId)?.name ?? '' : '';
+      return pa.localeCompare(pb, 'zh-CN') || a.sortOrder - b.sortOrder;
+    })
+    .map((c) => {
+      const parent = c.parentId ? byId.get(c.parentId) : null;
+      return { value: c.id, label: parent ? `${parent.name} / ${c.name}` : c.name };
+    });
 });
 
 const filteredResults = computed(() => {
@@ -74,6 +94,7 @@ function openEdit(): void {
     reportType: asReportType(report.reportType),
     examinationDate: report.examinationDate ?? '',
     remark: report.remark ?? '',
+    categoryId: report.categoryId ?? '',
   });
   editVisible.value = true;
 }
@@ -92,6 +113,7 @@ async function saveEdit(): Promise<void> {
       examinationDate: editForm.examinationDate || null,
       remark: editForm.remark || null,
     });
+    await setReportCategory(reportId.value, editForm.categoryId || null);
     notifySuccess('报告信息已更新。');
     editVisible.value = false;
     await load();
@@ -128,7 +150,10 @@ function rowClassName(context: { row: { abnormalStatus: string } }): string {
   return status === 'high' || status === 'low' || status === 'abnormal' ? 'abnormal-row' : '';
 }
 
-onMounted(load);
+onMounted(async () => {
+  await dictStore.load(true).catch(() => undefined);
+  await load();
+});
 watch(reportId, load);
 </script>
 
@@ -172,6 +197,10 @@ watch(reportId, load);
             <div class="info-item">
               <span class="k">检查类型</span>
               <span class="v">{{ detail?.report.reportType || '—' }}</span>
+            </div>
+            <div class="info-item">
+              <span class="k">所属分类</span>
+              <span class="v">{{ detail?.report.categoryName || '未分类' }}</span>
             </div>
             <div class="info-item">
               <span class="k">检查日期</span>
@@ -300,6 +329,17 @@ watch(reportId, load);
         <el-form-item label="检查类型">
           <el-select v-model="editForm.reportType" placeholder="请选择检查类型" style="width: 100%">
             <el-option v-for="t in REPORT_TYPES" :key="t" :value="t" :label="t" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="所属分类">
+          <el-select
+            v-model="editForm.categoryId"
+            clearable
+            filterable
+            placeholder="未分类（可选大类或子分类）"
+            style="width: 100%"
+          >
+            <el-option v-for="opt in categoryOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
           </el-select>
         </el-form-item>
         <el-form-item label="检查日期">

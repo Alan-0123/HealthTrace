@@ -6,6 +6,7 @@ import SvgIcon from '@/components/SvgIcon.vue';
 import NavTabs from '@/components/NavTabs.vue';
 import { useSessionStore } from '@/stores/session';
 import { getPendingCandidates } from '@/api/review';
+import { dataVersion } from '@/utils/dataRefresh';
 import { notifyError } from '@/utils/feedback';
 
 const router = useRouter();
@@ -131,6 +132,15 @@ function goImport(): void {
   router.push({ name: 'import' });
 }
 
+function onWindowFocus(): void {
+  void loadPending();
+  if (session.unlocked) void session.loadMembers().catch(() => undefined);
+}
+
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'visible') onWindowFocus();
+}
+
 onMounted(async () => {
   measureContent();
   if (layoutRef.value) {
@@ -139,6 +149,8 @@ onMounted(async () => {
   }
   window.addEventListener('resize', measureContent);
   window.addEventListener('ht-ui-scale-change', scheduleMeasure);
+  window.addEventListener('focus', onWindowFocus);
+  document.addEventListener('visibilitychange', onVisibilityChange);
   await loadPending();
 });
 
@@ -146,6 +158,8 @@ onUnmounted(() => {
   resizeObserver?.disconnect();
   window.removeEventListener('resize', measureContent);
   window.removeEventListener('ht-ui-scale-change', scheduleMeasure);
+  window.removeEventListener('focus', onWindowFocus);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 
 watch(
@@ -154,6 +168,10 @@ watch(
     loadPending();
   },
 );
+
+watch(dataVersion, () => {
+  void loadPending();
+});
 </script>
 
 <template>

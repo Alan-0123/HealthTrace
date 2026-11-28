@@ -237,6 +237,9 @@ pub fn confirm_candidate(
             ));
         }
 
+        // 报告级分类先按候选行已绑定的字典项目推导，用户在详情中可随时改选。
+        let category_id = cand_repo::infer_category_id(conn, &candidate_id)?;
+
         let job_info = match candidate.job_id.as_deref() {
             Some(job_id) => cand_repo::job_file_info(conn, job_id)?,
             None => None,
@@ -263,6 +266,7 @@ pub fn confirm_candidate(
                 report_type: candidate.report_type.clone(),
                 examination_date: candidate.examination_date.clone(),
                 file_hash: job_info.as_ref().and_then(|j| j.source_hash.clone()),
+                category_id: category_id.as_deref(),
                 import_status: "completed",
                 review_status: "confirmed",
             },

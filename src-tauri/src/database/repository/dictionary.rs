@@ -12,53 +12,100 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 const RESULT_TYPES: [&str; 2] = ["numeric", "qualitative"];
 
+/// 关键词 → 预置子分类名。只作为“分类名直接命中”失败后的兜底，
+/// 返回值仍需到数据库查 ID，因此新增/改名的分类同样可用。
+const KEYWORD_CATEGORY_NAMES: &[(&str, &str)] = &[
+    ("血常规", "血常规"),
+    ("尿常规", "尿常规"),
+    ("肝功能", "肝功能"),
+    ("肾功能", "肾功能"),
+    ("血脂", "血脂"),
+    ("血糖", "血糖"),
+    ("电解质", "电解质"),
+    ("心电图", "心电图"),
+    ("ecg", "心电图"),
+    ("ekg", "心电图"),
+    ("功能检查", "心电图"),
+    ("波形图类报告", "心电图"),
+    ("病理", "病理检查"),
+    ("免疫组化", "病理检查"),
+    ("镜下", "病理检查"),
+    ("医学影像", "影像检查"),
+    ("图文描述类报告", "影像检查"),
+    ("影像", "影像检查"),
+    ("ct", "影像检查"),
+    ("mri", "影像检查"),
+    ("超声", "影像检查"),
+    ("b超", "影像检查"),
+    ("彩超", "影像检查"),
+];
+
+/// 关键词包含判断：短的纯 ASCII 词按 token 边界匹配，避免 "ct" 命中 "object"。
+fn text_contains(text_lower: &str, needle: &str) -> bool {
+    if needle.chars().all(|c| c.is_ascii_alphanumeric()) && needle.len() <= 4 {
+        text_lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|token| token == needle)
+    } else {
+        text_lower.contains(needle)
+    }
+}
+
 /// 由报告名称/类型推导候选分类 ID，用于在同代号跨类型场景下优先匹配本类项目。
 ///
-/// 五类报告类型（检验报告/医学影像/功能检查/病理诊断/其他检查）分别映射到
-/// 检验子分类、影像检查、心电图、病理检查；历史口径与自由文本按关键词兼容。
-pub fn category_for_report_type(report_type: &str) -> Option<&'static str> {
-    let text = report_type.trim();
-    let lower = text.to_lowercase();
-    // 精细分类型（字典子分类口径）优先。
-    if text.contains("血常规") {
-        Some("cat_cbc")
-    } else if text.contains("尿常规") {
-        Some("cat_urine")
-    } else if text.contains("肝功能") {
-        Some("cat_liver")
-    } else if text.contains("肾功能") {
-        Some("cat_kidney")
-    } else if text.contains("血脂") {
-        Some("cat_lipid")
-    } else if text.contains("血糖") {
-        Some("cat_glucose")
-    } else if text.contains("电解质") {
-        Some("cat_electrolyte")
-    } else if text.contains("心电图") || lower.contains("ecg") || lower.contains("ekg") {
-        Some("cat_ecg")
-    } else if text.contains("病理") || text.contains("免疫组化") || text.contains("镜下") {
-        Some("cat_pathology")
-    } else if text.contains("检验报告")
-        || text.contains("检验")
-        || text.contains("数值类报告")
-        || text.contains("其他检查")
-    {
-        None
-    } else if text.contains("功能检查") || text.contains("波形图类报告") {
-        Some("cat_ecg")
-    } else if text.contains("医学影像")
-        || text.contains("图文描述类报告")
-        || lower.contains("影像")
-        || lower.contains("ct")
-        || lower.contains("mri")
-        || lower.contains("超声")
-        || lower.contains("b超")
-        || lower.contains("彩超")
-    {
-        Some("cat_imaging")
-    } else {
-        None
+/// 动态规则：① 数据库里任意**子分类**名称出现在文本中即命中（取最长名称，兼容新增子类）；
+/// ② 否则用关键词别名映射到预置分类名，再回库查 ID；③ 大分类不参与提示。
+pub fn category_hint_for_text(conn: &Connection, text: &str) -> AppResult<Option<String>> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
     }
+    let lower = text.to_lowercase();
+    let cats = categories(conn)?;
+    let is_sub = |c: &ExamCategory| {
+        c.parent_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .is_some()
+    };
+
+    // 1) 子分类名直接命中；长名称优先，避免被短名称抢走。
+    let mut best: Option<(usize, String)> = None;
+    for c in cats.iter().filter(|c| is_sub(c)) {
+        let name = c.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let hit = if name.chars().all(|ch| ch.is_ascii_alphanumeric()) {
+            text_contains(&lower, &name.to_lowercase())
+        } else {
+            text.contains(name)
+        };
+        if hit {
+            let len = name.chars().count();
+            if best.as_ref().map_or(true, |(prev, _)| len > *prev) {
+                best = Some((len, c.id.clone()));
+            }
+        }
+    }
+    if let Some((_, id)) = best {
+        return Ok(Some(id));
+    }
+
+    // 2) 关键词别名 → 动态查库，旧版硬编码 ID 不再需要。
+    for (keyword, category_name) in KEYWORD_CATEGORY_NAMES {
+        if !text_contains(&lower, keyword) {
+            continue;
+        }
+        if let Some(c) = cats
+            .iter()
+            .find(|c| is_sub(c) && c.name.trim() == *category_name)
+        {
+            return Ok(Some(c.id.clone()));
+        }
+    }
+    Ok(None)
 }
 
 pub fn categories(conn: &Connection) -> AppResult<Vec<ExamCategory>> {
@@ -743,8 +790,18 @@ fn would_create_cycle(conn: &Connection, category_id: &str, new_parent_id: &str)
     Ok(false)
 }
 
-/// 删除字典分类。分类下仍有项目或子分类时拒绝。
+/// 删除字典分类。分类下仍有项目、子分类，或已被报告引用时拒绝。
 pub fn delete_category(conn: &Connection, category_id: &str) -> AppResult<()> {
+    let report_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM medical_report WHERE category_id = ?1",
+        [category_id],
+        |row| row.get(0),
+    )?;
+    if report_count > 0 {
+        return Err(AppError::conflict(format!(
+            "已有 {report_count} 份报告关联该分类，请先把这些报告改到其他分类。"
+        )));
+    }
     let item_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM examination_item WHERE category_id = ?1",
         [category_id],
@@ -971,6 +1028,36 @@ mod tests {
     }
 
     #[test]
+    fn delete_category_rejected_when_report_references_it() {
+        let conn = setup();
+        let category = create_category(
+            &conn,
+            &ExamCategoryInput {
+                name: "报告专用子类".to_string(),
+                parent_id: None,
+                sort_order: Some(99),
+            },
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO family_member (id, name, gender, created_at, updated_at)
+             VALUES ('m1', '甲', 'unknown', 1, 1)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO medical_report
+             (id, member_id, report_name, import_status, review_status, category_id, created_at, updated_at)
+             VALUES ('r1', 'm1', '测试报告', 'completed', 'confirmed', ?1, 1, 1)",
+            [&category.id],
+        )
+        .unwrap();
+
+        let err = delete_category(&conn, &category.id).unwrap_err();
+        assert!(err.message.contains("报告"), "被报告引用的分类必须禁止删除");
+    }
+
+    #[test]
     fn category_hierarchy_create_reparent_and_delete() {
         let conn = setup();
         let big = create_category(
@@ -1124,5 +1211,39 @@ mod tests {
         let item = create_item(&conn, &input("超敏C反应蛋白", "cat_cbc")).unwrap();
         let found = match_item(&conn, "别名一", Some("TEST"), Some("cat_cbc")).unwrap();
         assert_eq!(found.as_deref(), Some(item.id.as_str()));
+    }
+
+    #[test]
+    fn category_hint_matches_custom_subcategory_by_name() {
+        let conn = setup();
+        let custom = create_category(
+            &conn,
+            &ExamCategoryInput {
+                name: "中性粒细胞和单核细胞检测".to_string(),
+                parent_id: Some("cat_group_lab".to_string()),
+                sort_order: Some(99),
+            },
+        )
+        .unwrap();
+        let hint =
+            category_hint_for_text(&conn, "中性粒细胞和单核细胞检测TM 检验报告").unwrap();
+        assert_eq!(hint.as_deref(), Some(custom.id.as_str()));
+    }
+
+    #[test]
+    fn category_hint_keeps_legacy_keywords_but_skips_big_categories() {
+        let conn = setup();
+        assert_eq!(
+            category_hint_for_text(&conn, "血常规检验报告")
+                .unwrap()
+                .as_deref(),
+            Some("cat_cbc")
+        );
+        assert_eq!(
+            category_hint_for_text(&conn, "ECG 心电图").unwrap().as_deref(),
+            Some("cat_ecg")
+        );
+        assert_eq!(category_hint_for_text(&conn, "检验报告").unwrap(), None);
+        assert_eq!(category_hint_for_text(&conn, "object 计数").unwrap(), None);
     }
 }

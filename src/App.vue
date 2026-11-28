@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { onBeforeUnmount, onMounted, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
 import { registerSessionExpiredHandler } from '@/utils/feedback';
 
 const router = useRouter();
@@ -13,6 +14,12 @@ function goUnlock(reason: string): void {
   session.reset();
   router.replace({ name: 'unlock', query: { reason } });
 }
+
+// 成员下拉里的 reportCount 来自 session.members；任何写库后都要重取，避免只有重启才更新。
+watch(dataVersion, () => {
+  if (!session.unlocked) return;
+  void session.loadMembers().catch(() => undefined);
+});
 
 onMounted(async () => {
   registerSessionExpiredHandler(() => goUnlock('expired'));

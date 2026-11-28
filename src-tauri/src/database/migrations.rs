@@ -8,7 +8,7 @@ use crate::utils;
 use rusqlite::{Connection, OptionalExtension};
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -126,6 +126,16 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         apply_v8(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (8, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 9 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v9(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
             [utils::now_ms()],
         )?;
         tx.commit()?;
@@ -1103,6 +1113,63 @@ fn apply_v8(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v9：报告增加显式「所属子分类」。
+///
+/// 背景：分类此前只存在于 `examination_item.category_id`，报告的分类名由结果行 JOIN 派生，
+/// 既不能人工指定，也无法在报告层面关联到新建子类。本迁移：
+/// 1. 增加 `medical_report.category_id`（可空，外键指向字典分类，删分类时置空）；
+/// 2. 用历史结果行所属的字典项目分类回填，多数票决定，避免改写既有结果数据；
+/// 3. 老库/测试夹具缺表时跳过回填，不阻塞升级。
+fn apply_v9(conn: &Connection) -> AppResult<()> {
+    if column_exists(conn, "medical_report", "category_id")? {
+        return Ok(());
+    }
+
+    let table_exists = |name: &str| -> AppResult<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )? == 1)
+    };
+
+    // 极老库/测试夹具可能没有字典分类表，此时退化为无外键列，避免 ALTER 失败。
+    let with_fk = table_exists("examination_category")?;
+    let add_column = if with_fk {
+        "ALTER TABLE medical_report ADD COLUMN category_id TEXT
+         REFERENCES examination_category (id) ON DELETE SET NULL"
+    } else {
+        "ALTER TABLE medical_report ADD COLUMN category_id TEXT"
+    };
+    conn.execute(add_column, [])?;
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_report_category ON medical_report (category_id)",
+        [],
+    )?;
+
+    if table_exists("examination_result")? && table_exists("examination_item")? {
+        conn.execute(
+            "UPDATE medical_report
+             SET category_id = (
+                 SELECT i.category_id
+                 FROM examination_result e
+                 JOIN examination_item i ON i.id = e.item_id
+                 WHERE e.report_id = medical_report.id AND i.category_id IS NOT NULL
+                 GROUP BY i.category_id
+                 ORDER BY COUNT(*) DESC, i.category_id ASC
+                 LIMIT 1
+             )
+             WHERE EXISTS (
+                 SELECT 1 FROM examination_result e
+                 JOIN examination_item i ON i.id = e.item_id
+                 WHERE e.report_id = medical_report.id AND i.category_id IS NOT NULL
+             )",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -1171,7 +1238,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 8);
+        assert_eq!(version, 9);
 
         let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
             .query_row(
@@ -1361,5 +1428,60 @@ mod tests {
             rows.map(|r| r.unwrap()).collect()
         };
         assert_eq!(items, vec!["i_a", "i_b"], "明细随候选清理，孤儿明细被清除");
+    }
+
+    /// v9 验收：新列安装成功，历史报告按结果行所属分类多数票回填，无匹配保持 NULL。
+    #[test]
+    fn v9_backfills_report_category_from_results() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations SELECT 1,1 UNION ALL SELECT 2,1 UNION ALL SELECT 3,1
+               UNION ALL SELECT 4,1 UNION ALL SELECT 5,1 UNION ALL SELECT 6,1
+               UNION ALL SELECT 7,1 UNION ALL SELECT 8,1;
+             CREATE TABLE examination_category (
+                id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, parent_id TEXT,
+                sort_order INTEGER NOT NULL DEFAULT 0, created_at INTEGER NOT NULL
+             );
+             CREATE TABLE examination_item (
+                id TEXT PRIMARY KEY, category_id TEXT NOT NULL, standard_name TEXT NOT NULL
+             );
+             CREATE TABLE examination_result (
+                id TEXT PRIMARY KEY, report_id TEXT NOT NULL, item_id TEXT
+             );
+             CREATE TABLE medical_report (
+                id TEXT PRIMARY KEY, member_id TEXT NOT NULL, report_name TEXT NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             INSERT INTO examination_category VALUES ('cat_cbc','血常规',NULL,10,1);
+             INSERT INTO examination_category VALUES ('cat_liver','肝功能',NULL,20,1);
+             INSERT INTO examination_item VALUES ('i_wbc','cat_cbc','白细胞');
+             INSERT INTO examination_item VALUES ('i_rbc','cat_cbc','红细胞');
+             INSERT INTO examination_item VALUES ('i_alt','cat_liver','谷丙转氨酶');
+             INSERT INTO medical_report VALUES ('r_multi','m1','血常规',1,1);
+             INSERT INTO medical_report VALUES ('r_empty','m1','纯文本报告',1,1);
+             INSERT INTO medical_report VALUES ('r_unmatched','m1','未知项目',1,1);
+             INSERT INTO examination_result VALUES ('e1','r_multi','i_wbc');
+             INSERT INTO examination_result VALUES ('e2','r_multi','i_rbc');
+             INSERT INTO examination_result VALUES ('e3','r_multi','i_alt');
+             INSERT INTO examination_result VALUES ('e4','r_unmatched','item_ghost');",
+        )
+        .unwrap();
+
+        let version = migrate(&conn).unwrap();
+        assert_eq!(version, 9);
+        assert!(column_exists(&conn, "medical_report", "category_id").unwrap());
+
+        let value = |id: &str| -> Option<String> {
+            conn.query_row(
+                "SELECT category_id FROM medical_report WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(value("r_multi").as_deref(), Some("cat_cbc"), "多数票回填");
+        assert_eq!(value("r_empty"), None, "无结果保持 NULL");
+        assert_eq!(value("r_unmatched"), None, "无法匹配字典保持 NULL");
     }
 }

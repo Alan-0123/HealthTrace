@@ -291,6 +291,8 @@ const quickKeyword = ref('');
 interface QuickTreeNode {
   /** 子分类名（大类下的一级），用于分组标题。 */
   label: string;
+  /** 对应字典分类 ID，空子类点击占位时用于预填「所属分类」。 */
+  categoryId: string;
   items: { id: string; name: string; unit: string }[];
 }
 
@@ -320,13 +322,16 @@ const quickTree = computed<QuickTreeGroup[]>(() => {
       const items = dictionary.value
         .filter((i) => i.categoryId === sub.id && match(i.standardName))
         .map((i) => ({ id: i.id, name: i.standardName, unit: i.defaultUnit ?? '' }));
-      if (items.length) subs.push({ label: sub.name, items });
+      // 空子类也要露出：未搜索时全部保留，搜索时仅保留名称命中的子类。
+      if (items.length || !kw || match(sub.name)) {
+        subs.push({ label: sub.name, categoryId: sub.id, items });
+      }
     }
     // 大分类下直接挂项目的情况（无子分类）也要展示。
     const direct = dictionary.value
       .filter((i) => i.categoryId === big.id && match(i.standardName))
       .map((i) => ({ id: i.id, name: i.standardName, unit: i.defaultUnit ?? '' }));
-    if (direct.length) subs.unshift({ label: big.name, items: direct });
+    if (direct.length) subs.unshift({ label: big.name, categoryId: big.id, items: direct });
     if (subs.length) groups.push({ label: big.name, children: subs });
   }
   return groups;
@@ -457,10 +462,10 @@ function displayReference(item: CandidateItem): string {
   return '—';
 }
 
-function openCreateDict(): void {
+function openCreateDict(categoryId = '', presetName?: string): void {
   Object.assign(newDictForm, {
-    categoryId: '',
-    standardName: addDictFilter.value.trim() || addForm.itemName.trim(),
+    categoryId,
+    standardName: presetName ?? (addDictFilter.value.trim() || addForm.itemName.trim()),
     abbreviation: '',
     aliases: '',
     defaultUnit: addForm.unit?.trim() ?? '',
@@ -1041,14 +1046,14 @@ watch(
               <!-- 子分类：折叠头 -->
               <div
                 class="quick-sub"
-                :class="{ open: subOpen(group.label, sub.label) }"
+                :class="{ open: subOpen(group.label, sub.label), empty: sub.items.length === 0 }"
                 role="button"
                 :aria-expanded="subOpen(group.label, sub.label)"
                 @click.stop="toggleSub(group.label, sub.label)"
               >
                 <span class="quick-caret">›</span>
                 <span>{{ sub.label }}</span>
-                <span class="quick-count">{{ sub.items.length }}</span>
+                <span class="quick-count">{{ sub.items.length || '空' }}</span>
               </div>
 
               <div v-show="subOpen(group.label, sub.label)" class="quick-sub-body">
@@ -1061,17 +1066,29 @@ watch(
                   <span>{{ item.name }}</span>
                   <span class="quick-unit">{{ item.unit || '—' }}</span>
                 </div>
+                <div
+                  v-if="sub.items.length === 0"
+                  class="quick-item quick-item-empty"
+                  @click.stop="openCreateDict(sub.categoryId, '')"
+                >
+                  <span>暂无项目，点击新增</span>
+                  <span class="quick-unit">＋</span>
+                </div>
               </div>
             </template>
           </div>
         </div>
-        <p v-if="quickTreeCount === 0" class="quick-empty">
+        <p v-if="quickTree.length === 0" class="quick-empty">
           未找到匹配项目；可在「检查字典」页面新增后再试。
         </p>
       </div>
       <template #footer>
         <span class="quick-hint">
-          {{ isSearching ? '搜索中已自动展开匹配项' : '点击大类 / 子类展开，点击项目即可补充' }}
+          {{
+            isSearching
+              ? '搜索中已自动展开匹配项'
+              : '点击大类 / 子类展开，点击项目即可补充；空子类可直接新增项目'
+          }}
         </span>
         <el-button @click="quickPickerVisible = false">取消</el-button>
       </template>
@@ -1325,6 +1342,10 @@ watch(
   color: var(--ht-primary, #5b8def);
 }
 
+.quick-sub.empty {
+  color: var(--ht-text-3, #9ca3af);
+}
+
 .quick-sub > span:nth-child(2) {
   flex: 1;
   text-align: left;
@@ -1350,6 +1371,12 @@ watch(
 .quick-item:hover {
   background: var(--ht-primary-weak, rgba(91, 141, 239, 0.14));
   color: var(--ht-primary, #5b8def);
+}
+
+.quick-item-empty {
+  color: var(--ht-text-3, #9ca3af);
+  border: 1px dashed var(--ht-border, rgba(148, 163, 184, 0.35));
+  margin-top: 2px;
 }
 
 .quick-unit {

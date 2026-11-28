@@ -6,6 +6,7 @@ import PanelCard from '@/components/PanelCard.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import { createReminder, deleteReminder, getHealthArchive, getReminders } from '@/api/statistics';
 import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
 import { notifyError, notifySuccess } from '@/utils/feedback';
 import { bmi, calcAge, formatDate, genderLabel } from '@/utils/format';
 import type { ArchiveView, HealthReminder } from '@/types';
@@ -106,6 +107,9 @@ async function removeReminder(item: HealthReminder): Promise<void> {
 
 onMounted(load);
 watch(memberId, load);
+watch(dataVersion, () => {
+  if (session.unlocked) void load();
+});
 </script>
 
 <template>

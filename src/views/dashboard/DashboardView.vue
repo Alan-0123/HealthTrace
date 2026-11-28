@@ -10,6 +10,7 @@ import AbnormalPill from '@/components/AbnormalPill.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import { getDashboardSummary } from '@/api/statistics';
 import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
 import { notifyError } from '@/utils/feedback';
 import { formatDate, formatDateTime } from '@/utils/format';
 import type { DashboardSummary } from '@/types';
@@ -20,6 +21,7 @@ const session = useSessionStore();
 
 const data = ref<DashboardSummary | null>(null);
 const loading = ref(false);
+const lastLoadedAt = ref(0);
 
 const trendOption = computed<EChartsOption>(() => {
   const points = data.value?.monthlyTrend ?? [];
@@ -84,6 +86,7 @@ async function load(): Promise<void> {
   loading.value = true;
   try {
     data.value = await getDashboardSummary(session.currentMemberId || null);
+    lastLoadedAt.value = Date.now();
   } catch (err) {
     notifyError(err);
   } finally {
@@ -93,6 +96,9 @@ async function load(): Promise<void> {
 
 onMounted(load);
 watch(() => session.currentMemberId, load);
+watch(dataVersion, () => {
+  if (session.unlocked) void load();
+});
 
 function openReport(id: string): void {
   router.push({ name: 'report-detail', params: { id } });
@@ -294,7 +300,7 @@ function onRowClick(row: { id: string }): void {
     </div>
 
     <div class="footnote">
-      数据更新时间：{{ formatDateTime(Date.now()) }} · 本系统仅做数据归档与趋势展示，不提供医学诊断。
+      数据更新时间：{{ lastLoadedAt ? formatDateTime(lastLoadedAt) : '—' }} · 本系统仅做数据归档与趋势展示，不提供医学诊断。
     </div>
   </div>
 </template>

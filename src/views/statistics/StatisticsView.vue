@@ -13,6 +13,7 @@ import {
   getStatsOverview,
 } from '@/api/statistics';
 import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
 import { notifyError } from '@/utils/feedback';
 import type { IndicatorOption, StatsOverview, TrendSeries } from '@/types';
 import type { EChartsOption } from 'echarts';
@@ -147,6 +148,34 @@ const typeOption = computed<EChartsOption>(() => {
   };
 });
 
+const categoryOption = computed<EChartsOption>(() => {
+  const items = overview.value?.byCategory ?? [];
+  return {
+    textStyle: chartTextStyle(),
+    color: chartColors(),
+    tooltip: { trigger: 'item', borderWidth: 0 },
+    legend: {
+      orient: 'vertical',
+      right: 4,
+      top: 'center',
+      itemWidth: 8,
+      itemHeight: 8,
+      icon: 'circle',
+      textStyle: { fontSize: 11, color: chartAxisColors().label },
+    },
+    series: [
+      {
+        type: 'pie',
+        radius: ['50%', '72%'],
+        center: ['34%', '50%'],
+        label: { show: false },
+        itemStyle: { borderWidth: 2, borderColor: chartAxisColors().surface },
+        data: items.map((i) => ({ name: i.name, value: i.value })),
+      },
+    ],
+  };
+});
+
 async function loadIndicators(): Promise<void> {
   if (!memberId.value) {
     indicators.value = [];
@@ -211,6 +240,11 @@ onMounted(async () => {
 
 watch(memberId, async () => {
   await Promise.all([loadOverview(), loadIndicators()]);
+});
+
+watch(dataVersion, () => {
+  if (!session.unlocked) return;
+  void Promise.all([loadOverview(), loadIndicators()]);
 });
 
 watch(selectedItem, async () => {
@@ -312,15 +346,21 @@ watch(selectedUnit, async (value, old) => {
           <div v-else class="ht-empty">暂无数据。</div>
         </div>
       </PanelCard>
-    </div>
-
-    <div class="grid-2">
+      <PanelCard title="所属子分类分布" subtitle="按报告级分类统计">
+        <div class="chart">
+          <VChart v-if="(overview?.byCategory?.length ?? 0) > 0" :option="categoryOption" autoresize />
+          <div v-else class="ht-empty">暂无数据。</div>
+        </div>
+      </PanelCard>
       <PanelCard title="检测医院分布">
         <div class="chart">
           <VChart v-if="(overview?.byHospital?.length ?? 0) > 0" :option="hospitalOption" autoresize />
           <div v-else class="ht-empty">暂无数据。</div>
         </div>
       </PanelCard>
+    </div>
+
+    <div class="grid-2">
       <PanelCard title="异常项目排行" subtitle="按超出参考范围次数统计">
         <div class="chart">
           <VChart v-if="(overview?.abnormalRanking?.length ?? 0) > 0" :option="abnormalOption" autoresize />

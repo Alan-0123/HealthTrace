@@ -14,6 +14,7 @@ import {
   updateReport,
 } from '@/api/report';
 import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
 import { notifyError, notifySuccess } from '@/utils/feedback';
 import { exportExamFile } from '@/utils/exportFile';
 import { formatDate, formatDateTime, importStatusLabel, statusTagType } from '@/utils/format';
@@ -243,6 +244,10 @@ watch(
     await Promise.all([load(), loadOptions()]);
   },
 );
+
+watch(dataVersion, () => {
+  if (session.unlocked) void load();
+});
 
 watch(
   () => route.query.q,

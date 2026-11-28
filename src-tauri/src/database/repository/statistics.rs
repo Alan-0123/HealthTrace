@@ -492,6 +492,23 @@ pub fn overview(conn: &Connection, member_id: Option<&str>) -> AppResult<StatsOv
         by_type.push(r?);
     }
 
+    let mut by_category = Vec::new();
+    let mut stmt = conn.prepare(
+        "SELECT COALESCE(c.name, '未分类'), COUNT(*)
+         FROM medical_report r
+         LEFT JOIN examination_category c ON c.id = r.category_id
+         WHERE (?1 IS NULL OR r.member_id = ?1)
+         GROUP BY 1 ORDER BY 2 DESC",
+    )?;
+    for r in stmt.query_map(params![scope], |row| {
+        Ok(NameCount {
+            name: row.get(0)?,
+            value: row.get(1)?,
+        })
+    })? {
+        by_category.push(r?);
+    }
+
     let mut by_hospital = Vec::new();
     let mut stmt = conn.prepare(
         "SELECT COALESCE(NULLIF(TRIM(hospital_name), ''), '未填写'), COUNT(*) FROM medical_report
@@ -536,6 +553,7 @@ pub fn overview(conn: &Connection, member_id: Option<&str>) -> AppResult<StatsOv
         yearly,
         monthly,
         by_type,
+        by_category,
         by_hospital,
         abnormal_ranking,
     })

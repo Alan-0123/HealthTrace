@@ -270,10 +270,19 @@ pub fn add_item(
                     },
                 )
                 .optional()?;
-            let hint = header.and_then(|(name, kind)| {
-                super::dictionary::category_for_report_type(&format!("{name} {}", kind.unwrap_or_default()))
-            });
-            super::dictionary::match_item(conn, &item.item_name, item.item_code.as_deref(), hint)?
+            let hint = match header {
+                Some((name, kind)) => super::dictionary::category_hint_for_text(
+                    conn,
+                    &format!("{name} {}", kind.unwrap_or_default()),
+                )?,
+                None => None,
+            };
+            super::dictionary::match_item(
+                conn,
+                &item.item_name,
+                item.item_code.as_deref(),
+                hint.as_deref(),
+            )?
         }
     };
 
@@ -530,19 +539,25 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &CandidateItemPatch)
             },
         )
         .optional()?;
-    let hint = header.and_then(|(name, kind)| {
-        super::dictionary::category_for_report_type(&format!("{name} {}", kind.unwrap_or_default()))
-    });
+    let hint = match header {
+        Some((name, kind)) => super::dictionary::category_hint_for_text(
+            conn,
+            &format!("{name} {}", kind.unwrap_or_default()),
+        )?,
+        None => None,
+    };
 
     let standard_id = match (&patch.item_name, &patch.item_code) {
-        (Some(name), code) => super::dictionary::match_item(conn, name, code.as_deref(), hint)?,
+        (Some(name), code) => {
+            super::dictionary::match_item(conn, name, code.as_deref(), hint.as_deref())?
+        }
         (None, Some(code)) => {
             let name: String = conn.query_row(
                 "SELECT item_name FROM report_candidate_item WHERE id = ?1",
                 [item_id],
                 |row| row.get(0),
             )?;
-            super::dictionary::match_item(conn, &name, Some(code), hint)?
+            super::dictionary::match_item(conn, &name, Some(code), hint.as_deref())?
         }
         (None, None) => None,
     };
@@ -633,11 +648,10 @@ pub fn rematch_unmatched_items(conn: &Connection, candidate_id: &str) -> AppResu
         .optional()?;
     let (report_name, report_type) =
         header.ok_or_else(|| AppError::not_found("候选报告不存在或已被丢弃。"))?;
-    let hint = super::dictionary::category_for_report_type(&format!(
-        "{} {}",
-        report_name,
-        report_type.unwrap_or_default()
-    ));
+    let hint = super::dictionary::category_hint_for_text(
+        conn,
+        &format!("{} {}", report_name, report_type.unwrap_or_default()),
+    )?;
 
     let rows: Vec<(String, String, Option<String>)> = {
         let mut stmt = conn.prepare(
@@ -656,9 +670,12 @@ pub fn rematch_unmatched_items(conn: &Connection, candidate_id: &str) -> AppResu
 
     let mut updated = 0i64;
     for (id, item_name, item_code) in rows {
-        if let Some(standard_id) =
-            super::dictionary::match_item(conn, &item_name, item_code.as_deref(), hint)?
-        {
+        if let Some(standard_id) = super::dictionary::match_item(
+            conn,
+            &item_name,
+            item_code.as_deref(),
+            hint.as_deref(),
+        )? {
             conn.execute(
                 "UPDATE report_candidate_item SET standard_item_id = ?1, updated_at = ?2 WHERE id = ?3",
                 params![standard_id, utils::now_ms(), id],
@@ -667,6 +684,24 @@ pub fn rematch_unmatched_items(conn: &Connection, candidate_id: &str) -> AppResu
         }
     }
     Ok(updated)
+}
+
+/// 从候选行已绑定的字典项目推导报告所属分类（多数票）。
+/// 与 v9 历史回填口径一致：同一报告下出现多个分类时取出现次数最多的分类。
+pub fn infer_category_id(conn: &Connection, candidate_id: &str) -> AppResult<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT i.category_id
+             FROM report_candidate_item ci
+             JOIN examination_item i ON i.id = ci.standard_item_id
+             WHERE ci.candidate_id = ?1 AND i.category_id IS NOT NULL
+             GROUP BY i.category_id
+             ORDER BY COUNT(*) DESC, i.category_id ASC
+             LIMIT 1",
+            [candidate_id],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?)
 }
 
 /// 将候选项目写入正式结果表（仅 confirmed = 1 的项目）。

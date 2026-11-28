@@ -37,13 +37,22 @@ pub struct ParsedReport {
 fn range_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(\d+(?:\.\d+)?)\s*(?:-|~|—|–|至|～|-+)\s*(\d+(?:\.\d+)?)").expect("range regex")
+        // 兼容 50%-70%ofPBMC：第一个数字后允许紧跟 %，范围符后再允许一个 %。
+        Regex::new(r"(\d+(?:\.\d+)?)\s*%?\s*(?:-|~|—|–|至|～|-+)\s*%?\s*(\d+(?:\.\d+)?)")
+            .expect("range regex")
     })
 }
 
 fn upper_bound_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?:≤|<|＜|不超过)\s*(\d+(?:\.\d+)?)").expect("upper regex"))
+}
+
+/// 均值 ± 标准差形式的参考描述（如 91.3± 8.5%of Neu）。
+/// 不作为数值上下界参与异常判定，只保留原文供展示。
+fn mean_sd_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\d+(?:\.\d+)?\s*±\s*\d+(?:\.\d+)?").expect("mean-sd regex"))
 }
 
 fn lower_bound_re() -> &'static Regex {
@@ -195,7 +204,20 @@ fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
-/// 代号/缩写合法字符：字母数字以及 `# % - . ' _`（覆盖 #NEUT、%NEUT、NRBC#、X'TAL、Cond.、RDW-SD）。
+/// 是否像“结果数值”：必须以数字/符号开头且能解析出数值。
+/// 不能只用 parse_number 判断，因为 `CD14-CD11b+` 这类代号会被截出 `14`。
+fn is_numeric_result_token(token: &str) -> bool {
+    let starts_numeric = token
+        .trim()
+        .chars()
+        .next()
+        .map(|c| c.is_ascii_digit() || matches!(c, '-' | '+' | '.'))
+        .unwrap_or(false);
+    starts_numeric && parse_number(token).is_some()
+}
+
+/// 代号/缩写合法字符：字母数字以及 `# % - . ' _ +`
+/// （覆盖 #NEUT、%NEUT、NRBC#、X'TAL、Cond.、RDW-SD、CD14-CD11b+）。
 fn is_code_token(token: &str) -> bool {
     let t = token.trim();
     if t.is_empty() || t.chars().count() > 16 {
@@ -215,7 +237,7 @@ fn is_code_token(token: &str) -> bool {
     }
     t.chars().all(|c| {
         c.is_ascii_alphanumeric()
-            || matches!(c, '#' | '%' | '-' | '.' | '\'' | '_' | '(' | ')')
+            || matches!(c, '#' | '%' | '-' | '.' | '\'' | '_' | '(' | ')' | '+')
     })
 }
 
@@ -355,6 +377,9 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
         }
         ref_text = Some(m.as_str().trim().to_string());
         head_end = head_end.min(m.start());
+    } else if let Some(m) = mean_sd_re().find(text) {
+        ref_text = Some(m.as_str().trim().to_string());
+        head_end = head_end.min(m.start());
     } else if let Some(m) = upper_bound_re().find(text) {
         ref_max = upper_bound_re()
             .captures(m.as_str())
@@ -383,23 +408,59 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
     }
 
     let mut idx = 0;
-    let mut code: Option<String> = None;
-    // 代号在前：WBC 白细胞 ... / %NEUT 中性粒细胞百分比 ...
-    if tokens.len() >= 2 && is_code_token(tokens[0]) && tokens[1..].iter().any(|t| has_cjk(t)) {
-        code = Some(tokens[0].to_string());
+    // 行首序号列（如「1 CD14-CD11b+ 中性粒细胞 ...」）：纯数字且后面还有代号/中文时跳过。
+    if tokens.len() >= 4
+        && tokens[0].chars().all(|c| c.is_ascii_digit())
+        && (is_code_token(tokens[1]) || has_cjk(tokens[1]))
+    {
         idx = 1;
     }
-
-    // 名称：连续的中文片段（定性中文结果如“黄色/清亮”需排除在名称之外）
-    let mut name_parts: Vec<&str> = Vec::new();
-    while idx < tokens.len() && has_cjk(tokens[idx]) && !is_qualitative(tokens[idx]) {
-        name_parts.push(tokens[idx]);
+    let mut code: Option<String> = None;
+    // 代号在前：WBC 白细胞 ... / %NEUT 中性粒细胞百分比 ... / CD14+ 单核细胞 ...
+    if tokens.len() >= idx + 2
+        && is_code_token(tokens[idx])
+        && !is_numeric_result_token(tokens[idx])
+        && !is_qualitative(tokens[idx])
+        && arrow_hint(tokens[idx]).is_none()
+        && tokens[idx + 1..].iter().any(|t| has_cjk(t))
+    {
+        code = Some(tokens[idx].to_string());
         idx += 1;
+    }
+
+    // 名称：连续的中文片段（定性中文结果如“黄色/清亮”需排除在名称之外）。
+    // 归一化会把 `T细胞` / `NK细胞` 拆成 `T 细胞` / `NK 细胞`，
+    // 因此紧跟中文的纯字母 token 要并入名称，不能被后面的“尾随代号”规则吃掉。
+    let mut name_parts: Vec<&str> = Vec::new();
+    while idx < tokens.len() {
+        let token = tokens[idx];
+        if has_cjk(token) && !is_qualitative(token) {
+            name_parts.push(token);
+            idx += 1;
+            continue;
+        }
+        if !token.is_empty()
+            && token.chars().all(|c| c.is_ascii_alphabetic())
+            && !is_qualitative(token)
+            && idx + 1 < tokens.len()
+            && has_cjk(tokens[idx + 1])
+        {
+            name_parts.push(token);
+            idx += 1;
+            continue;
+        }
+        break;
     }
     // 中文名后紧跟代号：红细胞分布宽度 SD 46。
     // 这里必须无条件跳过该 token：若已有前置代号（RDW-SD），仍要把结果 token 对齐到第 3 位，
     // 否则会把“SD/CV”误当作结果导致整行丢弃。
-    if idx < tokens.len() && is_code_token(tokens[idx]) && idx + 1 < tokens.len() {
+    if idx < tokens.len()
+        && is_code_token(tokens[idx])
+        && !is_numeric_result_token(tokens[idx])
+        && !is_qualitative(tokens[idx])
+        && arrow_hint(tokens[idx]).is_none()
+        && idx + 1 < tokens.len()
+    {
         if code.is_none() {
             code = Some(tokens[idx].to_string());
         }
@@ -432,6 +493,12 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
             return None;
         }
         name = code.clone().unwrap_or_default();
+    }
+
+    // 少数版式把异常箭头放在结果前（PTH 甲状旁腺素 ↑ 122.6 ...），
+    // 箭头仅作为判定提示，不能占据结果 token。
+    while idx < tokens.len() && arrow_hint(tokens[idx]).is_some() {
+        idx += 1;
     }
 
     // 3) 结果
@@ -723,5 +790,18 @@ mod hospital_tests {
         );
         assert_eq!(extract_hospital("检验科"), None);
         assert_eq!(extract_hospital("样本号：43"), None);
+    }
+
+    /// 流式细胞报告：行首「序号」+ 含 + 的 CD 代号，8 项都不能丢。
+    #[test]
+    fn parse_flow_cytometry_rows_with_serial_and_cd_codes() {
+        let text = include_str!("../../../tests/fixtures/flow_cytometry_pdfplumber.txt");
+        let report = parse_report(text, 1, &[]);
+        assert_eq!(report.items.len(), 8, "8 行项目都应解析出来");
+        assert_eq!(report.items[0].code.as_deref(), Some("CD14-CD11b+"));
+        assert_eq!(report.items[0].name, "中性粒细胞");
+        assert_eq!(report.items[0].result_text, "69.10");
+        assert_eq!(report.items[6].code.as_deref(), Some("NLR"));
+        assert_eq!(report.items[6].abnormal_status, "high");
     }
 }
