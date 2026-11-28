@@ -14,10 +14,23 @@ pub mod utils;
 use state::AppState;
 use std::sync::Arc;
 use tauri::{Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 单实例插件必须最先注册：重复启动时回调运行在已有实例中，
+        // 第二个进程由插件自动退出；只提示并聚焦已有窗口，不再创建新窗口。
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.set_focus();
+            }
+            app.dialog()
+                .message("软件已启动，请勿重复启动")
+                .title("康迹 HealthTrace")
+                .show(|_| {});
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())

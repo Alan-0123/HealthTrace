@@ -1,6 +1,6 @@
 [package]
 name = "health-trace"
-version = "1.0.1"
+version = "1.0.2"
 description = "HealthTrace - 家庭体检报告管理系统"
 authors = ["HealthTrace"]
 edition = "2021"
@@ -36,6 +36,7 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 tauri-plugin-process = "2"
 tauri-plugin-shell = "2"
+tauri-plugin-single-instance = "2"
 tauri-plugin-updater = "2"
 thiserror = "2.0.21"
 uuid = { version = "1.20.0", features = ["v4"] }
