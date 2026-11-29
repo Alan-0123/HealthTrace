@@ -783,22 +783,83 @@ onMounted(load);
     </el-dialog>
 
     <!-- 导出字典 -->
-    <el-dialog v-model="exportVisible" title="导出检查字典" width="480px" destroy-on-close>
-      <p class="io-hint">导出完整分类树与字典项目，不含个人隐私数据与报告结果。</p>
-      <el-form label-width="88px">
-        <el-form-item label="导出格式">
-          <el-radio-group v-model="exportFormat">
-            <el-radio value="json">JSON（推荐，保留全部字段）</el-radio>
-            <el-radio value="csv">CSV（可用 Excel 编辑）</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="导出内容">
-          <span class="io-hint">全部 {{ categories.length }} 个分类 · {{ items.length }} 个项目</span>
-        </el-form-item>
-      </el-form>
+    <el-dialog
+      v-model="exportVisible"
+      class="export-dialog"
+      width="480px"
+      :show-header="false"
+      destroy-on-close
+    >
+      <div class="export-shell">
+        <div class="export-head">
+          <div class="export-head-icon">
+            <SvgIcon name="download" :size="16" />
+          </div>
+          <div class="export-head-copy">
+            <div class="export-title">导出检查字典</div>
+            <div class="export-subtitle">导出完整分类树与字典项目，不含个人隐私数据与报告结果。</div>
+          </div>
+          <button type="button" class="export-close" aria-label="关闭" @click="exportVisible = false">
+            <SvgIcon name="close" :size="14" />
+          </button>
+        </div>
+
+        <div class="export-section-label">导出格式</div>
+        <div class="export-format-grid" role="radiogroup" aria-label="导出格式">
+          <button
+            type="button"
+            class="export-format-card"
+            :class="{ active: exportFormat === 'json' }"
+            role="radio"
+            :aria-checked="exportFormat === 'json'"
+            @click="exportFormat = 'json'"
+          >
+            <span class="export-format-row">
+              <span class="export-radio" />
+              <span class="export-format-title">JSON</span>
+              <span class="export-badge">推荐</span>
+            </span>
+            <span class="export-format-desc">保留全部字段<br>适合备份与再导入</span>
+          </button>
+          <button
+            type="button"
+            class="export-format-card"
+            :class="{ active: exportFormat === 'csv' }"
+            role="radio"
+            :aria-checked="exportFormat === 'csv'"
+            @click="exportFormat = 'csv'"
+          >
+            <span class="export-format-row">
+              <span class="export-radio" />
+              <span class="export-format-title">CSV</span>
+            </span>
+            <span class="export-format-desc">可用 Excel 编辑<br>字段会适当简化</span>
+          </button>
+        </div>
+
+        <div class="export-summary">
+          <div>
+            <div class="export-summary-label">导出内容</div>
+            <div class="export-summary-value">完整字典</div>
+          </div>
+          <div class="export-summary-stats">
+            <div class="export-stat">
+              <div class="export-stat-value">{{ categories.length }}</div>
+              <div class="export-stat-label">个分类</div>
+            </div>
+            <div class="export-stat-divider" />
+            <div class="export-stat">
+              <div class="export-stat-value">{{ items.length }}</div>
+              <div class="export-stat-label">个项目</div>
+            </div>
+          </div>
+        </div>
+      </div>
       <template #footer>
-        <el-button @click="exportVisible = false">取消</el-button>
-        <el-button type="primary" :loading="exporting" @click="doExport">选择位置并导出</el-button>
+        <div class="export-footer">
+          <el-button @click="exportVisible = false">取消</el-button>
+          <el-button type="primary" :loading="exporting" @click="doExport">选择位置并导出</el-button>
+        </div>
       </template>
     </el-dialog>
 
@@ -1083,5 +1144,221 @@ onMounted(load);
   .toolbar .el-input {
     width: 100% !important;
   }
+}
+</style>
+
+<style>
+.export-dialog.el-dialog {
+  border-radius: 14px;
+}
+
+.export-dialog .el-dialog__header {
+  display: none;
+}
+
+.export-dialog .el-dialog__body,
+.export-dialog .el-dialog__footer {
+  padding: 0;
+}
+
+.export-shell {
+  padding: 20px 22px 18px;
+  color: var(--ht-text);
+}
+
+.export-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.export-head-icon {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  background: var(--ht-primary-weak);
+  color: var(--ht-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.export-head-copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.export-title {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+
+.export-subtitle {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--ht-text-2);
+}
+
+.export-close {
+  border: 0;
+  background: transparent;
+  color: var(--ht-text-3);
+  cursor: pointer;
+  padding: 2px;
+  line-height: 1;
+}
+
+.export-close:hover {
+  color: var(--ht-text);
+}
+
+.export-section-label {
+  margin-top: 20px;
+  font-size: 12px;
+  color: var(--ht-text-2);
+}
+
+.export-format-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin-top: 10px;
+}
+
+.export-format-card {
+  appearance: none;
+  font-family: inherit;
+  text-align: left;
+  border: 1px solid var(--ht-border);
+  border-radius: 10px;
+  background: var(--ht-surface);
+  color: var(--ht-text);
+  padding: 14px;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease;
+}
+
+.export-format-card:hover {
+  border-color: var(--ht-border-strong);
+}
+
+.export-format-card.active,
+.export-format-card.active:hover {
+  border-color: var(--ht-primary);
+  background: var(--ht-primary-weak);
+}
+
+.export-format-card:focus-visible {
+  outline: 1px solid var(--ht-primary);
+  outline-offset: 2px;
+}
+
+.export-format-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.export-radio {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+  border: 1px solid var(--ht-border-strong);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.export-format-card.active .export-radio {
+  border: 4px solid var(--ht-primary);
+  background: var(--ht-on-accent);
+}
+
+.export-format-title {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.export-badge {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--ht-primary);
+  background: var(--ht-primary-weak);
+  border-radius: 4px;
+  padding: 2px 6px;
+}
+
+.export-format-card.active .export-badge {
+  background: var(--ht-surface);
+}
+
+.export-format-desc {
+  display: block;
+  margin-top: 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--ht-text-2);
+}
+
+.export-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+  padding: 12px 14px;
+  border: 1px solid var(--ht-border-soft);
+  border-radius: 10px;
+  background: var(--ht-surface-subtle);
+}
+
+.export-summary-label {
+  font-size: 12px;
+  color: var(--ht-text-2);
+}
+
+.export-summary-value {
+  margin-top: 3px;
+  font-size: 13px;
+  color: var(--ht-text);
+}
+
+.export-summary-stats {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.export-stat {
+  text-align: right;
+}
+
+.export-stat-value {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ht-text);
+}
+
+.export-stat-label {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--ht-text-2);
+}
+
+.export-stat-divider {
+  width: 1px;
+  height: 26px;
+  background: var(--ht-border);
+}
+
+.export-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 14px 22px;
+  border-top: 1px solid var(--ht-border-soft);
+  background: var(--ht-surface-subtle);
 }
 </style>
