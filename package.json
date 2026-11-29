@@ -1,7 +1,7 @@
 {
   "name": "health-trace",
   "private": true,
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "packageManager": "pnpm@11.22.0",
   "description": "康迹 HealthTrace 家庭体检报告管理系统",
