@@ -1,4 +1,5 @@
 import { ref } from 'vue';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 
 /** 界面主题：浅色 / 深色 / 跟随系统。 */
 export type UiTheme = 'light' | 'dark' | 'system';
@@ -21,12 +22,27 @@ function systemDark(): boolean {
     : false;
 }
 
+/** 同步原生窗口标题栏主题；非 Tauri 环境或权限不足时静默忽略。 */
+function syncWindowTheme(): void {
+  try {
+    const theme = currentMode === 'system' ? null : currentMode;
+    void getCurrentWindow()
+      .setTheme(theme)
+      .catch(() => {
+        /* 权限未授予或非 Windows 平台时忽略 */
+      });
+  } catch {
+    /* 浏览器预览等非 Tauri 环境不支持原生标题栏 */
+  }
+}
+
 function syncDarkClass(): void {
   const dark = currentMode === 'dark' || (currentMode === 'system' && systemDark());
   isDarkTheme.value = dark;
   document.documentElement.classList.toggle(DARK_CLASS, dark);
   document.documentElement.dataset.uiTheme = currentMode;
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light';
+  syncWindowTheme();
 }
 
 function watchSystemTheme(): void {
