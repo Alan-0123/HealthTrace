@@ -170,8 +170,10 @@ pub fn results(conn: &Connection, report_id: &str) -> AppResult<Vec<ExamResultRo
          FROM examination_result e
          LEFT JOIN examination_item i ON i.id = e.item_id
          LEFT JOIN examination_category c ON c.id = i.category_id
+         LEFT JOIN examination_category p ON p.id = c.parent_id
          WHERE e.report_id = ?1
-         ORDER BY COALESCE(c.sort_order, 999), i.standard_name, e.original_item_name",
+         ORDER BY COALESCE(p.sort_order, c.sort_order, 999), c.sort_order,
+                  i.sort_order, i.standard_name, e.original_item_name",
     )?;
     let rows = stmt.query_map([report_id], |row| {
         Ok(ExamResultRow {

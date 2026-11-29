@@ -447,6 +447,7 @@ pub struct ExamItem {
     pub default_reference_max: Option<f64>,
     pub result_type: String,
     pub description: Option<String>,
+    pub sort_order: i64,
 }
 
 /// 新增字典项目输入。
@@ -465,6 +466,7 @@ pub struct ExamItemInput {
     pub default_reference_max: Option<f64>,
     pub result_type: Option<String>,
     pub description: Option<String>,
+    pub sort_order: Option<i64>,
 }
 
 /// 编辑字典项目输入：None 表示不修改；文本字段传空字符串表示清空；aliases 传数组整体替换。
@@ -482,6 +484,7 @@ pub struct ExamItemPatch {
     pub default_reference_max: Option<f64>,
     pub result_type: Option<String>,
     pub description: Option<String>,
+    pub sort_order: Option<i64>,
 }
 
 /* -------------------------------- 统计与分析 ------------------------------- */

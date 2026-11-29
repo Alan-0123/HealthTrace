@@ -871,6 +871,7 @@ mod tests {
                 default_reference_max: None,
                 result_type: None,
                 description: None,
+                sort_order: None,
             },
         )
         .unwrap();

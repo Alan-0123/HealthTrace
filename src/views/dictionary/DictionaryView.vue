@@ -40,6 +40,7 @@ const form = reactive({
   defaultReferenceMax: null as number | null,
   resultType: 'numeric',
   description: '',
+  sortOrder: 0,
 });
 
 /* ------------------------------ 分类表单 ------------------------------ */
@@ -108,6 +109,7 @@ const filteredItems = computed(() => {
 /* ------------------------------ 项目列表排序 ------------------------------ */
 
 type ItemSortColumn =
+  | 'sortOrder'
   | 'standardName'
   | 'abbreviation'
   | 'aliases'
@@ -117,7 +119,7 @@ type ItemSortColumn =
   | 'categoryName';
 type ItemSortOrder = 'ascending' | 'descending' | null;
 
-const sortColumn = ref<ItemSortColumn>('standardName');
+const sortColumn = ref<ItemSortColumn>('sortOrder');
 const sortOrder = ref<ItemSortOrder>('ascending');
 const zhCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
 
@@ -127,6 +129,8 @@ function sortableText(value: string | null | undefined): string {
 
 function itemSortValue(item: ExamItem, column: ItemSortColumn): string {
   switch (column) {
+    case 'sortOrder':
+      return String(item.sortOrder);
     case 'standardName':
       return sortableText(item.standardName);
     case 'abbreviation':
@@ -155,6 +159,10 @@ const sortedItems = computed(() => {
   const direction = order === 'ascending' ? 1 : -1;
   const column = sortColumn.value;
   return [...filteredItems.value].sort((a, b) => {
+    if (column === 'sortOrder') {
+      const cmp = a.sortOrder - b.sortOrder;
+      return cmp === 0 ? 0 : cmp * direction;
+    }
     const cmp = zhCollator.compare(itemSortValue(a, column), itemSortValue(b, column));
     return cmp === 0 ? 0 : cmp * direction;
   });
@@ -167,7 +175,7 @@ function onItemSortChange({
   prop: string;
   order: ItemSortOrder;
 }): void {
-  sortColumn.value = (prop || 'standardName') as ItemSortColumn;
+  sortColumn.value = (prop || 'sortOrder') as ItemSortColumn;
   sortOrder.value = order;
 }
 
@@ -328,6 +336,7 @@ function openCreate(): void {
     defaultReferenceMax: null,
     resultType: 'numeric',
     description: '',
+    sortOrder: 0,
   });
   dialogVisible.value = true;
 }
@@ -346,6 +355,7 @@ function openEdit(item: ExamItem): void {
     defaultReferenceMax: item.defaultReferenceMax,
     resultType: item.resultType,
     description: item.description ?? '',
+    sortOrder: item.sortOrder,
   });
   dialogVisible.value = true;
 }
@@ -381,6 +391,7 @@ async function submitDialog(): Promise<void> {
         ...reference,
         resultType: form.resultType,
         description: form.description.trim(),
+        sortOrder: form.sortOrder,
       });
       notifySuccess('字典项目已更新，复核页与已确认结果将同步最新定义。');
     } else {
@@ -394,6 +405,7 @@ async function submitDialog(): Promise<void> {
         ...reference,
         resultType: form.resultType,
         description: form.description.trim() || null,
+        sortOrder: form.sortOrder,
       });
       notifySuccess('字典项目已新增，导入识别与复核补充均可使用。');
     }
@@ -651,6 +663,9 @@ onMounted(load);
           :default-sort="{ prop: sortColumn, order: sortOrder }"
           @sort-change="onItemSortChange"
         >
+          <el-table-column prop="sortOrder" label="排序" width="72" sortable="custom">
+            <template #default="{ row }">{{ row.sortOrder }}</template>
+          </el-table-column>
           <el-table-column
             prop="standardName"
             label="标准名"
@@ -717,6 +732,9 @@ onMounted(load);
               />
             </el-option-group>
           </el-select>
+        </el-form-item>
+        <el-form-item label="排序值">
+          <el-input-number v-model="form.sortOrder" :min="0" :max="999999" :step="10" style="width: 100%" />
         </el-form-item>
         <el-form-item label="英文名">
           <el-input v-model="form.englishName" maxlength="80" placeholder="如：Alanine aminotransferase" />

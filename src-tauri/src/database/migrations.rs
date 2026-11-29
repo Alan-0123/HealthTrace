@@ -8,7 +8,7 @@ use crate::utils;
 use rusqlite::{Connection, OptionalExtension};
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -136,6 +136,16 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         apply_v9(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (9, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 10 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v10(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
             [utils::now_ms()],
         )?;
         tx.commit()?;
@@ -1170,6 +1180,41 @@ fn apply_v9(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v10：为检测项目增加分类内排序号。
+///
+/// 只在 `examination_item` 上加字段，不改变业务结果数据；历史项目按现有插入顺序
+/// 在同一分类内以 10/20/30... 回填，保证升级后导出顺序与旧版尽量一致。
+fn apply_v10(conn: &Connection) -> AppResult<()> {
+    let table_exists = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='examination_item')",
+        [],
+        |row| row.get::<_, i64>(0),
+    )? == 1;
+    if !table_exists {
+        return Ok(());
+    }
+    if !column_exists(conn, "examination_item", "sort_order")? {
+        conn.execute_batch(
+            "ALTER TABLE examination_item ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0;",
+        )?;
+    }
+    conn.execute_batch(
+        "CREATE INDEX IF NOT EXISTS idx_item_sort ON examination_item (category_id, sort_order);",
+    )?;
+    conn.execute(
+        "UPDATE examination_item
+         SET sort_order = (
+             SELECT (COUNT(*) + 1) * 10
+             FROM examination_item i2
+             WHERE i2.category_id = examination_item.category_id
+               AND i2.rowid < examination_item.rowid
+         )
+         WHERE sort_order = 0",
+        [],
+    )?;
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -1238,7 +1283,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
 
         let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
             .query_row(
@@ -1469,7 +1514,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 9);
+        assert_eq!(version, 10);
         assert!(column_exists(&conn, "medical_report", "category_id").unwrap());
 
         let value = |id: &str| -> Option<String> {
@@ -1483,5 +1528,40 @@ mod tests {
         assert_eq!(value("r_multi").as_deref(), Some("cat_cbc"), "多数票回填");
         assert_eq!(value("r_empty"), None, "无结果保持 NULL");
         assert_eq!(value("r_unmatched"), None, "无法匹配字典保持 NULL");
+    }
+
+    /// v10 验收：排序字段补齐，历史项目按分类内插入顺序回填 10/20/30。
+    #[test]
+    fn v10_adds_item_sort_order_and_backfills_by_category() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+             INSERT INTO schema_migrations SELECT 1,1 UNION ALL SELECT 2,1 UNION ALL SELECT 3,1
+               UNION ALL SELECT 4,1 UNION ALL SELECT 5,1 UNION ALL SELECT 6,1
+               UNION ALL SELECT 7,1 UNION ALL SELECT 8,1 UNION ALL SELECT 9,1;
+             CREATE TABLE examination_item (
+                id TEXT PRIMARY KEY, category_id TEXT NOT NULL, standard_name TEXT NOT NULL
+             );
+             INSERT INTO examination_item VALUES ('i_1','cat_1','项目一');
+             INSERT INTO examination_item VALUES ('i_2','cat_1','项目二');
+             INSERT INTO examination_item VALUES ('i_3','cat_2','项目三');",
+        )
+        .unwrap();
+
+        let version = migrate(&conn).unwrap();
+        assert_eq!(version, 10);
+        assert!(column_exists(&conn, "examination_item", "sort_order").unwrap());
+
+        let order = |id: &str| -> i64 {
+            conn.query_row(
+                "SELECT sort_order FROM examination_item WHERE id = ?1",
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(order("i_1"), 10);
+        assert_eq!(order("i_2"), 20);
+        assert_eq!(order("i_3"), 10);
     }
 }

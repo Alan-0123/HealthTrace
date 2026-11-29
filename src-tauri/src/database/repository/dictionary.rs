@@ -112,7 +112,9 @@ pub fn categories(conn: &Connection) -> AppResult<Vec<ExamCategory>> {
     let mut stmt = conn.prepare(
         "SELECT c.id, c.name, c.parent_id, c.sort_order,
                 (SELECT COUNT(*) FROM examination_item i WHERE i.category_id = c.id)
-         FROM examination_category c ORDER BY c.sort_order ASC, c.name ASC",
+         FROM examination_category c
+         LEFT JOIN examination_category p ON p.id = c.parent_id
+         ORDER BY COALESCE(p.sort_order, c.sort_order) ASC, c.sort_order ASC, c.name ASC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok(ExamCategory {
@@ -134,11 +136,13 @@ pub fn items(conn: &Connection, category_id: Option<&str>) -> AppResult<Vec<Exam
     let mut stmt = conn.prepare(
         "SELECT i.id, i.category_id, c.name, i.standard_name, i.english_name, i.abbreviation,
                 i.aliases, i.default_unit, i.default_reference_text, i.default_reference_min,
-                i.default_reference_max, i.result_type, i.description
+                i.default_reference_max, i.result_type, i.description, i.sort_order
          FROM examination_item i
          JOIN examination_category c ON c.id = i.category_id
+         LEFT JOIN examination_category p ON p.id = c.parent_id
          WHERE (?1 IS NULL OR i.category_id = ?1)
-         ORDER BY c.sort_order ASC, i.standard_name ASC",
+         ORDER BY COALESCE(p.sort_order, c.sort_order) ASC, c.sort_order ASC,
+                  i.sort_order ASC, i.standard_name ASC",
     )?;
     let rows = stmt.query_map(params![category_id], |row| map_exam_item(row))?;
     let mut out = Vec::new();
@@ -171,6 +175,7 @@ fn map_exam_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExamItem> {
         default_reference_max: row.get(10)?,
         result_type: row.get(11)?,
         description: row.get(12)?,
+        sort_order: row.get(13)?,
     })
 }
 
@@ -311,7 +316,7 @@ pub fn get_item(conn: &Connection, item_id: &str) -> AppResult<ExamItem> {
     let mut stmt = conn.prepare(
         "SELECT i.id, i.category_id, c.name, i.standard_name, i.english_name, i.abbreviation,
                 i.aliases, i.default_unit, i.default_reference_text, i.default_reference_min,
-                i.default_reference_max, i.result_type, i.description
+                i.default_reference_max, i.result_type, i.description, i.sort_order
          FROM examination_item i
          JOIN examination_category c ON c.id = i.category_id
          WHERE i.id = ?1",
@@ -320,6 +325,18 @@ pub fn get_item(conn: &Connection, item_id: &str) -> AppResult<ExamItem> {
     rows.next()
         .transpose()?
         .ok_or_else(|| AppError::not_found("字典项目不存在或已被删除。"))
+}
+
+/// 未显式指定排序号时，在同分类末尾追加，步长为 10。
+fn next_item_sort_order(conn: &Connection, category_id: &str) -> AppResult<i64> {
+    let max: Option<i64> = conn
+        .query_row(
+            "SELECT MAX(sort_order) FROM examination_item WHERE category_id = ?1",
+            [category_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(max.unwrap_or(0) + 10)
 }
 
 /// 新增字典项目。标准名全局唯一；别名与缩写允许与既有项目重复。
@@ -346,12 +363,16 @@ pub fn create_item(conn: &Connection, input: &ExamItemInput) -> AppResult<ExamIt
 
     let id = format!("item_{}", utils::new_id());
     let aliases = clean_aliases(&input.aliases).join(",");
+    let sort_order = match input.sort_order {
+        Some(value) => value,
+        None => next_item_sort_order(conn, &category_id)?,
+    };
     conn.execute(
         "INSERT INTO examination_item
          (id, category_id, standard_name, english_name, abbreviation, aliases,
           default_unit, default_reference_text, default_reference_min, default_reference_max,
-          result_type, description, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+          result_type, description, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             id,
             category_id,
@@ -365,6 +386,7 @@ pub fn create_item(conn: &Connection, input: &ExamItemInput) -> AppResult<ExamIt
             input.default_reference_max,
             result_type,
             input.description.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            sort_order,
             utils::now_ms()
         ],
     )?;
@@ -426,6 +448,11 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &ExamItemPatch) -> A
     let reference_text = clear(&patch.default_reference_text, &current.default_reference_text);
     let reference_min = patch.default_reference_min.or(current.default_reference_min);
     let reference_max = patch.default_reference_max.or(current.default_reference_max);
+    let sort_order = match patch.sort_order {
+        Some(value) => value,
+        None if category_id != current.category_id => next_item_sort_order(conn, &category_id)?,
+        None => current.sort_order,
+    };
 
     conn.execute(
         "UPDATE examination_item SET
@@ -439,8 +466,9 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &ExamItemPatch) -> A
             default_reference_min = ?8,
             default_reference_max = ?9,
             result_type = ?10,
-            description = ?11
-         WHERE id = ?12",
+            description = ?11,
+            sort_order = ?12
+         WHERE id = ?13",
         params![
             category_id,
             standard_name,
@@ -453,6 +481,7 @@ pub fn update_item(conn: &Connection, item_id: &str, patch: &ExamItemPatch) -> A
             reference_max,
             result_type,
             clear(&patch.description, &current.description),
+            sort_order,
             item_id
         ],
     )?;
@@ -620,12 +649,16 @@ pub fn insert_item_preserving_id(
         .unwrap_or("numeric");
     validate_result_type(result_type)?;
     ensure_standard_name_available(conn, standard_name, None)?;
+    let sort_order = match input.sort_order {
+        Some(value) => value,
+        None => next_item_sort_order(conn, category_id)?,
+    };
     conn.execute(
         "INSERT INTO examination_item
          (id, category_id, standard_name, english_name, abbreviation, aliases,
           default_unit, default_reference_text, default_reference_min, default_reference_max,
-          result_type, description, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+          result_type, description, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             id,
             category_id,
@@ -639,6 +672,7 @@ pub fn insert_item_preserving_id(
             input.default_reference_max,
             result_type,
             input.description.as_deref().map(str::trim).filter(|v| !v.is_empty()),
+            sort_order,
             utils::now_ms()
         ],
     )?;
@@ -857,6 +891,7 @@ mod tests {
             default_reference_max: None,
             result_type: None,
             description: None,
+            sort_order: None,
         }
     }
 

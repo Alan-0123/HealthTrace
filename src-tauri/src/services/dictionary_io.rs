@@ -12,6 +12,7 @@ use crate::errors::{AppError, AppResult};
 use crate::models::{ExamItemInput, ExamItemPatch};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 const FORMAT_VERSION: i32 = 1;
@@ -40,6 +41,8 @@ pub struct ExportItem {
     pub default_reference_max: Option<f64>,
     pub result_type: String,
     pub description: Option<String>,
+    /// JSON 树形导入时来自项目 sortOrder；CSV / 旧 JSON 中为 None。
+    pub sort_order: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +52,220 @@ pub struct DictionaryExport {
     pub exported_at: String,
     pub categories: Vec<ExportCategory>,
     pub items: Vec<ExportItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NestedItem {
+    id: String,
+    standard_name: String,
+    english_name: Option<String>,
+    abbreviation: Option<String>,
+    aliases: Vec<String>,
+    default_unit: Option<String>,
+    default_reference_text: Option<String>,
+    default_reference_min: Option<f64>,
+    default_reference_max: Option<f64>,
+    result_type: String,
+    description: Option<String>,
+    sort_order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NestedCategory {
+    id: String,
+    name: String,
+    sort_order: i64,
+    level: i8,
+    #[serde(default)]
+    children: Vec<NestedCategory>,
+    #[serde(default)]
+    items: Vec<NestedItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NestedExport {
+    version: i32,
+    exported_at: String,
+    categories: Vec<NestedCategory>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum RawDictionaryExport {
+    Flat(DictionaryExport),
+    Nested(NestedExport),
+}
+
+impl RawDictionaryExport {
+    fn version(&self) -> i32 {
+        match self {
+            Self::Flat(data) => data.version,
+            Self::Nested(data) => data.version,
+        }
+    }
+
+    fn into_flat(self) -> DictionaryExport {
+        match self {
+            Self::Flat(data) => data,
+            Self::Nested(data) => {
+                let version = data.version;
+                let exported_at = data.exported_at;
+                let mut categories = Vec::new();
+                let mut items = Vec::new();
+                for category in data.categories {
+                    flatten_nested_category(category, None, &mut categories, &mut items);
+                }
+                DictionaryExport {
+                    version,
+                    exported_at,
+                    categories,
+                    items,
+                }
+            }
+        }
+    }
+}
+
+fn flatten_nested_category(
+    category: NestedCategory,
+    parent_id: Option<String>,
+    categories: &mut Vec<ExportCategory>,
+    items: &mut Vec<ExportItem>,
+) {
+    let id = category.id;
+    categories.push(ExportCategory {
+        id: id.clone(),
+        name: category.name,
+        parent_id,
+        sort_order: category.sort_order,
+    });
+    for item in category.items {
+        items.push(ExportItem {
+            id: item.id,
+            category_id: id.clone(),
+            standard_name: item.standard_name,
+            english_name: item.english_name,
+            abbreviation: item.abbreviation,
+            aliases: item.aliases,
+            default_unit: item.default_unit,
+            default_reference_text: item.default_reference_text,
+            default_reference_min: item.default_reference_min,
+            default_reference_max: item.default_reference_max,
+            result_type: item.result_type,
+            description: item.description,
+            sort_order: Some(item.sort_order),
+        });
+    }
+    for child in category.children {
+        flatten_nested_category(child, Some(id.clone()), categories, items);
+    }
+}
+
+fn build_nested_category(
+    category: &ExportCategory,
+    level: i8,
+    children_by_parent: &HashMap<String, Vec<&ExportCategory>>,
+    items_by_category: &HashMap<String, Vec<&ExportItem>>,
+) -> NestedCategory {
+    let mut children: Vec<NestedCategory> = children_by_parent
+        .get(&category.id)
+        .map(|list| {
+            list.iter()
+                .map(|child| build_nested_category(child, level + 1, children_by_parent, items_by_category))
+                .collect()
+        })
+        .unwrap_or_default();
+    children.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.name.cmp(&b.name)));
+
+    let mut items: Vec<NestedItem> = items_by_category
+        .get(&category.id)
+        .map(|list| {
+            list.iter()
+                .map(|item| NestedItem {
+                    id: item.id.clone(),
+                    standard_name: item.standard_name.clone(),
+                    english_name: item.english_name.clone(),
+                    abbreviation: item.abbreviation.clone(),
+                    aliases: item.aliases.clone(),
+                    default_unit: item.default_unit.clone(),
+                    default_reference_text: item.default_reference_text.clone(),
+                    default_reference_min: item.default_reference_min,
+                    default_reference_max: item.default_reference_max,
+                    result_type: item.result_type.clone(),
+                    description: item.description.clone(),
+                    sort_order: item.sort_order.unwrap_or(0),
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    items.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.standard_name.cmp(&b.standard_name)));
+
+    NestedCategory {
+        id: category.id.clone(),
+        name: category.name.clone(),
+        sort_order: category.sort_order,
+        level,
+        children,
+        items,
+    }
+}
+
+fn to_nested(data: &DictionaryExport) -> NestedExport {
+    let all_ids: HashSet<String> = data.categories.iter().map(|c| c.id.clone()).collect();
+    let mut children_by_parent: HashMap<String, Vec<&ExportCategory>> = HashMap::new();
+    for category in &data.categories {
+        if let Some(parent_id) = category.parent_id.as_deref().filter(|v| !v.trim().is_empty()) {
+            if all_ids.contains(parent_id) {
+                children_by_parent
+                    .entry(parent_id.to_string())
+                    .or_default()
+                    .push(category);
+            }
+        }
+    }
+    let mut items_by_category: HashMap<String, Vec<&ExportItem>> = HashMap::new();
+    for item in &data.items {
+        items_by_category
+            .entry(item.category_id.clone())
+            .or_default()
+            .push(item);
+    }
+
+    let mut roots: Vec<&ExportCategory> = data
+        .categories
+        .iter()
+        .filter(|c| {
+            c.parent_id
+                .as_deref()
+                .filter(|v| !v.trim().is_empty() && all_ids.contains(*v))
+                .is_none()
+        })
+        .collect();
+    roots.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.name.cmp(&b.name)));
+
+    NestedExport {
+        version: data.version,
+        exported_at: data.exported_at.clone(),
+        categories: roots
+            .into_iter()
+            .map(|c| build_nested_category(c, 1, &children_by_parent, &items_by_category))
+            .collect(),
+    }
+}
+
+fn parse_json_export(text: &str) -> AppResult<DictionaryExport> {
+    let raw: RawDictionaryExport =
+        serde_json::from_str(text).map_err(|e| AppError::validation(format!("JSON 格式不正确：{e}")))?;
+    if raw.version() > FORMAT_VERSION {
+        return Err(AppError::validation(format!(
+            "文件版本 {} 高于当前支持的版本 {FORMAT_VERSION}。",
+            raw.version()
+        )));
+    }
+    Ok(raw.into_flat())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -103,8 +320,8 @@ fn load(conn: &Connection) -> AppResult<DictionaryExport> {
     let mut stmt = conn.prepare(
         "SELECT id, category_id, standard_name, english_name, abbreviation, aliases,
                 default_unit, default_reference_text, default_reference_min,
-                default_reference_max, result_type, description
-         FROM examination_item ORDER BY category_id, standard_name",
+                default_reference_max, result_type, description, sort_order
+         FROM examination_item ORDER BY category_id, sort_order, standard_name",
     )?;
     let items = stmt
         .query_map([], |row| {
@@ -127,6 +344,7 @@ fn load(conn: &Connection) -> AppResult<DictionaryExport> {
                 default_reference_max: row.get(9)?,
                 result_type: row.get(10)?,
                 description: row.get(11)?,
+                sort_order: Some(row.get(12)?),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -307,6 +525,7 @@ fn from_csv(text: &str) -> AppResult<DictionaryExport> {
                 default_reference_max: num(&fields[9]),
                 result_type: non_empty(&fields[10]).unwrap_or_else(|| "numeric".into()),
                 description: non_empty(&fields[11]),
+                sort_order: None,
             });
         }
     }
@@ -329,7 +548,7 @@ pub fn export_dictionary(conn: &Connection, target: &str, format: &str) -> AppRe
     }
     let data = load(conn)?;
     let content = match format.to_ascii_lowercase().as_str() {
-        "json" => serde_json::to_string_pretty(&data)
+        "json" => serde_json::to_string_pretty(&to_nested(&data))
             .map_err(|e| AppError::internal(format!("生成 JSON 失败：{e}")))?,
         "csv" => to_csv(&data),
         other => {
@@ -364,15 +583,7 @@ pub fn parse_import(path: &str) -> AppResult<(DictionaryExport, String, ImportPr
     } else if lower.ends_with(".json") {
         let text = String::from_utf8(bytes)
             .map_err(|_| AppError::validation("JSON 文件必须是 UTF-8 编码。"))?;
-        let d: DictionaryExport = serde_json::from_str(&text)
-            .map_err(|e| AppError::validation(format!("JSON 格式不正确：{e}")))?;
-        if d.version > FORMAT_VERSION {
-            return Err(AppError::validation(format!(
-                "文件版本 {} 高于当前支持的版本 {FORMAT_VERSION}。",
-                d.version
-            )));
-        }
-        (d, "json".to_string())
+        (parse_json_export(&text)?, "json".to_string())
     } else {
         return Err(AppError::validation("仅支持 .json 或 .csv 文件。"));
     };
@@ -506,6 +717,7 @@ pub fn import_dictionary(
             default_reference_max: it.default_reference_max,
             result_type: Some(it.result_type.clone()),
             description: it.description.clone(),
+            sort_order: it.sort_order,
         };
 
         if id_exists {
@@ -525,6 +737,7 @@ pub fn import_dictionary(
                     default_reference_max: input.default_reference_max,
                     result_type: input.result_type,
                     description: Some(input.description.unwrap_or_default()),
+                    sort_order: input.sort_order,
                 },
             )?;
             result.items_updated += 1;
@@ -559,6 +772,7 @@ pub fn import_dictionary(
                         default_reference_max: input.default_reference_max,
                         result_type: input.result_type,
                         description: Some(input.description.unwrap_or_default()),
+                        sort_order: input.sort_order,
                     },
                 )?;
                 result.items_updated += 1;
@@ -621,6 +835,7 @@ mod tests {
                 default_reference_max: Some(9.5),
                 result_type: "numeric".into(),
                 description: None,
+                sort_order: Some(10),
             }],
         };
         let csv = to_csv(&data);
@@ -633,29 +848,88 @@ mod tests {
     }
 
     #[test]
-    fn json_round_trip() {
+    fn json_nested_round_trip_keeps_direct_items() {
         let data = DictionaryExport {
             version: FORMAT_VERSION,
             exported_at: "2026-01-01 00:00:00".into(),
-            categories: vec![],
-            items: vec![ExportItem {
-                id: "i".into(),
-                category_id: "c".into(),
-                standard_name: "项目".into(),
-                english_name: None,
-                abbreviation: None,
-                aliases: vec![],
-                default_unit: None,
-                default_reference_text: None,
-                default_reference_min: None,
-                default_reference_max: None,
-                result_type: "qualitative".into(),
-                description: None,
-            }],
+            categories: vec![
+                ExportCategory {
+                    id: "root".into(),
+                    name: "检验报告".into(),
+                    parent_id: None,
+                    sort_order: 10,
+                },
+                ExportCategory {
+                    id: "sub".into(),
+                    name: "血常规".into(),
+                    parent_id: Some("root".into()),
+                    sort_order: 10,
+                },
+            ],
+            items: vec![
+                ExportItem {
+                    id: "i_direct".into(),
+                    category_id: "root".into(),
+                    standard_name: "直接挂一级".into(),
+                    english_name: None,
+                    abbreviation: None,
+                    aliases: vec![],
+                    default_unit: None,
+                    default_reference_text: None,
+                    default_reference_min: None,
+                    default_reference_max: None,
+                    result_type: "numeric".into(),
+                    description: None,
+                    sort_order: Some(10),
+                },
+                ExportItem {
+                    id: "i_sub".into(),
+                    category_id: "sub".into(),
+                    standard_name: "白细胞".into(),
+                    english_name: Some("WBC".into()),
+                    abbreviation: Some("WBC".into()),
+                    aliases: vec![],
+                    default_unit: Some("10^9/L".into()),
+                    default_reference_text: Some("3.5-9.5".into()),
+                    default_reference_min: Some(3.5),
+                    default_reference_max: Some(9.5),
+                    result_type: "numeric".into(),
+                    description: None,
+                    sort_order: Some(20),
+                },
+            ],
         };
-        let json = serde_json::to_string(&data).unwrap();
-        let parsed: DictionaryExport = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.items[0].result_type, "qualitative");
+
+        let json = serde_json::to_string_pretty(&to_nested(&data)).unwrap();
+        assert!(!json.contains("parentId"));
+        assert!(!json.contains("categoryId"));
+        assert!(json.contains("\"level\": 1"));
+        assert!(json.contains("\"level\": 2"));
+        assert!(json.contains("\"sortOrder\": 20"));
+
+        let parsed = parse_json_export(&json).unwrap();
+        assert_eq!(parsed.categories.len(), 2);
+        assert_eq!(parsed.items.len(), 2);
+        assert!(parsed.items.iter().any(|i| i.id == "i_direct" && i.category_id == "root"));
+        assert!(parsed.items.iter().any(|i| i.id == "i_sub" && i.category_id == "sub"));
+    }
+
+    #[test]
+    fn legacy_flat_json_import_is_supported() {
+        let json = r#"{
+            "version": 1,
+            "exportedAt": "old",
+            "categories": [{"id":"c","name":"血常规","parentId":null,"sortOrder":10}],
+            "items": [{
+                "id":"i","categoryId":"c","standardName":"白细胞","englishName":null,
+                "abbreviation":null,"aliases":[],"defaultUnit":null,
+                "defaultReferenceText":null,"defaultReferenceMin":null,
+                "defaultReferenceMax":null,"resultType":"numeric","description":null
+            }]
+        }"#;
+        let parsed = parse_json_export(json).unwrap();
+        assert_eq!(parsed.items.len(), 1);
+        assert_eq!(parsed.items[0].sort_order, None);
     }
 
     #[test]

@@ -391,6 +391,7 @@ export interface ExamItem {
   defaultReferenceMax: number | null;
   resultType: string;
   description: string | null;
+  sortOrder: number;
 }
 
 /** 新增字典项目输入。 */
@@ -406,6 +407,7 @@ export interface ExamItemInput {
   defaultReferenceMax?: number | null;
   resultType?: string | null;
   description?: string | null;
+  sortOrder?: number | null;
 }
 
 /** 编辑字典项目输入：undefined = 不修改；文本传空字符串 = 清空；aliases 传数组整体替换。 */
@@ -421,6 +423,7 @@ export interface ExamItemPatch {
   defaultReferenceMax?: number | null;
   resultType?: string;
   description?: string | null;
+  sortOrder?: number | null;
 }
 
 export interface MonthPoint {

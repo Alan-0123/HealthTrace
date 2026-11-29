@@ -57,6 +57,7 @@ export const useDictionaryStore = defineStore('dictionary', () => {
         i.defaultReferenceMin,
         i.defaultReferenceMax,
         i.resultType,
+        i.sortOrder,
       ]),
     ]);
   }
