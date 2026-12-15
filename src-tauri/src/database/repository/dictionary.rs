@@ -1249,6 +1249,17 @@ mod tests {
     }
 
     #[test]
+    fn match_item_accepts_greek_code_and_alias() {
+        let conn = setup();
+        let mut item_input = input("干扰素α", "cat_cbc");
+        item_input.abbreviation = Some("IFN-α".to_string());
+        item_input.aliases = vec!["干扰素-α".to_string(), "IFN-α".to_string()];
+        let item = create_item(&conn, &item_input).unwrap();
+        let found = match_item(&conn, "干扰素α", Some("IFN-α"), None).unwrap();
+        assert_eq!(found.as_deref(), Some(item.id.as_str()));
+    }
+
+    #[test]
     fn category_hint_matches_custom_subcategory_by_name() {
         let conn = setup();
         let custom = create_category(

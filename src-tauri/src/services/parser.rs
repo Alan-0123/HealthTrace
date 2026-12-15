@@ -170,7 +170,17 @@ fn fix_ocr_artifacts(text: &str) -> String {
     static DEC_TRAIL: OnceLock<Regex> = OnceLock::new();
     static DEC_LEAD: OnceLock<Regex> = OnceLock::new();
     static DIGIT_GAP: OnceLock<Regex> = OnceLock::new();
+    static GREEK_HYPHEN: OnceLock<Regex> = OnceLock::new();
+    static GREEK_SPACE: OnceLock<Regex> = OnceLock::new();
 
+    let greek_hyphen = GREEK_HYPHEN.get_or_init(|| {
+        Regex::new(r"([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s*-\s*([α-ωΑ-Ω])")
+            .expect("greek hyphen")
+    });
+    let greek_space = GREEK_SPACE.get_or_init(|| {
+        Regex::new(r"([A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*)\s+([α-ωΑ-Ω])")
+            .expect("greek space")
+    });
     let unit9 = UNIT9.get_or_init(|| Regex::new(r"(?i)10\s*\^\s*9\s*/\s*l").expect("unit9"));
     let unit12 = UNIT12.get_or_init(|| Regex::new(r"(?i)10\s*\^\s*12\s*/\s*l").expect("unit12"));
     let unit9p = UNIT9_PLAIN.get_or_init(|| Regex::new(r"(?i)10\s+9\s*/\s*l").expect("unit9p"));
@@ -197,6 +207,9 @@ fn fix_ocr_artifacts(text: &str) -> String {
     out = out.replace("刀 伊 F", "/HPF").replace("刀伊F", "/HPF");
     out = out.replace("100M 旧 C", "/100WBC").replace("100M旧C", "/100WBC");
     out = out.replace("l. 016", "1.016").replace("l.016", "1.016");
+    // 细胞因子代号：IFN- α / IFN -γ / IL-1 β / TNF- α → IFN-α / IFN-γ / IL-1β / TNF-α
+    out = greek_hyphen.replace_all(&out, "$1-$2").to_string();
+    out = greek_space.replace_all(&out, "$1$2").to_string();
     out
 }
 
@@ -216,8 +229,13 @@ fn is_numeric_result_token(token: &str) -> bool {
     starts_numeric && parse_number(token).is_some()
 }
 
-/// 代号/缩写合法字符：字母数字以及 `# % - . ' _ +`
-/// （覆盖 #NEUT、%NEUT、NRBC#、X'TAL、Cond.、RDW-SD、CD14-CD11b+）。
+/// 希腊字母（细胞因子常用 α/β/γ，PDF 与 OCR 都可能拆成独立词）。
+fn is_greek_letter(ch: char) -> bool {
+    matches!(ch, 'α'..='ω' | 'Α'..='Ω')
+}
+
+/// 代号/缩写合法字符：字母数字、希腊字母以及 `# % - . ' _ +`
+/// （覆盖 #NEUT、%NEUT、NRBC#、X'TAL、Cond.、RDW-SD、CD14-CD11b+、IFN-α、IL-1β）。
 fn is_code_token(token: &str) -> bool {
     let t = token.trim();
     if t.is_empty() || t.chars().count() > 16 {
@@ -230,13 +248,14 @@ fn is_code_token(token: &str) -> bool {
     if !t
         .chars()
         .next()
-        .map(|c| c.is_ascii_alphanumeric() || c == '#' || c == '%')
+        .map(|c| c.is_ascii_alphanumeric() || c == '#' || c == '%' || is_greek_letter(c))
         .unwrap_or(false)
     {
         return false;
     }
     t.chars().all(|c| {
         c.is_ascii_alphanumeric()
+            || is_greek_letter(c)
             || matches!(c, '#' | '%' | '-' | '.' | '\'' | '_' | '(' | ')' | '+')
     })
 }
@@ -773,13 +792,60 @@ pub fn report_name_from_filename(filename: &str) -> String {
 
 #[cfg(test)]
 mod hospital_tests {
-    use super::{extract_hospital, parse_report};
+    use super::{extract_hospital, fix_ocr_artifacts, is_code_token, parse_report};
 
     #[test]
     fn hospital_is_cut_out_of_merged_header_line() {
         let text = "尿常规 河南省人民医院检验报告单 样本号：43\nCOL 颜色 浅黄色";
         let report = parse_report(text, 1, &[]);
         assert_eq!(report.hospital.as_deref(), Some("河南省人民医院"));
+    }
+
+    #[test]
+    fn code_token_accepts_greek_suffixes_and_joins_split_form() {
+        assert!(is_code_token("IFN-α"));
+        assert!(is_code_token("IL-1β"));
+        assert!(is_code_token("IFN-γ"));
+        assert!(is_code_token("TNF-α"));
+        assert!(!is_code_token("IFN- α"), "空格未合并前不是合法代号");
+        assert_eq!(
+            fix_ocr_artifacts("IFN- α\nIL-1 β\nIFN -γ\nTNF- α"),
+            "IFN-α\nIL-1β\nIFN-γ\nTNF-α"
+        );
+    }
+
+    /// 12 项细胞因子：含希腊字母的代号不能被解析丢弃。
+    #[test]
+    fn parses_all_twelve_cytokine_codes() {
+        let text = [
+            "IL-5 白细胞介素-5 4.12 ≤3.1 pg/mL",
+            "IFN-α 干扰素α 2.31 ≤8.5 pg/mL",
+            "IL-2 白细胞介素-2 3.44 ≤7.5 pg/mL",
+            "IL-6 白细胞介素-6 1.26 ≤5.4 pg/mL",
+            "IL-1β 白细胞介素-1β 5.18 ≤12.4 pg/mL",
+            "IL-10 白细胞介素-10 6.22 ≤12.9 pg/mL",
+            "IFN-γ 干扰素γ 8.35 ≤23.1 pg/mL",
+            "IL-8 白细胞介素-8 7.41 ≤20.6 pg/mL",
+            "IL-17A 白细胞介素-17A 9.12 ≤21.4 pg/mL",
+            "IL-4 白细胞介素-4 2.84 ≤8.9 pg/mL",
+            "IL-12P70 白细胞介素-12P70 3.16 ≤14.7 pg/mL",
+            "TNF-α 肿瘤坏死因子α 4.73 ≤19.8 pg/mL",
+        ]
+        .join("\n");
+        let report = parse_report(&text, 1, &[]);
+        let codes: Vec<&str> = report
+            .items
+            .iter()
+            .map(|i| i.code.as_deref().unwrap_or(""))
+            .collect();
+        assert_eq!(report.items.len(), 12, "12 行细胞因子都应解析出来");
+        assert_eq!(
+            codes,
+            vec![
+                "IL-5", "IFN-α", "IL-2", "IL-6", "IL-1β", "IL-10", "IFN-γ", "IL-8",
+                "IL-17A", "IL-4", "IL-12P70", "TNF-α"
+            ]
+        );
     }
 
     #[test]

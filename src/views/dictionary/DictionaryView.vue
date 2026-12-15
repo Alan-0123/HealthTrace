@@ -676,7 +676,7 @@ onMounted(load);
           <el-table-column
             prop="abbreviation"
             label="缩写"
-            width="84"
+            width="68"
             show-overflow-tooltip
             sortable="custom"
           />
