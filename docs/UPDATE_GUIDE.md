@@ -5,7 +5,7 @@
 1. **开发者如何发布新版本代码与安装包**
 2. **使用者如何在本地软件里更新到新版本**
 
-当前版本：`1.0.7`
+当前版本：`1.0.8`
 当前更新源：`https://github.com/Alan-0123/HealthTrace/releases/latest/download/latest.json`
 
 ---
@@ -42,9 +42,9 @@ pnpm release:latest
 
 ## 一、使用者：如何更新本地软件
 
-### 1. 从旧版本升级到 1.0.7
+### 1. 从旧版本升级到 1.0.8
 
-旧版本 `1.0.0` 没有内置更新器，需要先手动安装一次带更新器的版本；也可以直接从 GitHub Release 下载最新版 `1.0.7` 安装。
+旧版本 `1.0.0` 没有内置更新器，需要先手动安装一次带更新器的版本；也可以直接从 GitHub Release 下载最新版 `1.0.8` 安装。
 
 下载：
 
@@ -55,12 +55,12 @@ https://github.com/Alan-0123/HealthTrace/releases/latest
 下载文件：
 
 ```text
-HealthTrace_1.0.7_x64-setup.exe
+HealthTrace_1.0.8_x64-setup.exe
 ```
 
 直接运行安装包即可。**不需要先卸载旧版本**。
 
-已安装 `1.0.6` 的用户，可以直接在应用内检查更新到 `1.0.7`。
+已安装 `1.0.7` 的用户，可以直接在应用内检查更新到 `1.0.8`。
 
 ### 2. 以后如何更新
 
@@ -92,6 +92,8 @@ HealthTrace_1.0.7_x64-setup.exe
 
 补充说明：从 `1.0.7` 起，检查字典列表的“类型”“分类”列宽微调，避免文字折行。
 
+补充说明：从 `1.0.8` 起，检查字典列表列宽按用户反馈再次调整，加宽缩写、别名、单位、参考范围与分类列。
+
 ### 3. 更新时会发生什么
 
 | 项目 | 是否影响 |
@@ -121,7 +123,7 @@ C:\Users\Micro\AppData\Roaming\com.healthtrace.desktop\
 例如当前应为：
 
 ```text
-1.0.7
+1.0.8
 ```
 
 ### 5. 如果更新失败
@@ -162,10 +164,10 @@ C:\Users\Micro\AppData\Roaming\com.healthtrace.desktop\
 | `src-tauri/Cargo.toml` | `[package] version` |
 | `src-tauri/tauri.conf.json` | `version` |
 
-例如从 `1.0.6` 升到 `1.0.7`：
+例如从 `1.0.7` 升到 `1.0.8`：
 
 ```json
-"version": "1.0.7"
+"version": "1.0.8"
 ```
 
 不要只改一个文件。Updater 判断是否有新版本，依据的是应用内置版本与 `latest.json` 的版本比较。
@@ -366,8 +368,8 @@ meta.json
 
 | 项目 | 状态 |
 |---|---|
-| 最新版本 | `1.0.7` |
-| GitHub Release | `v1.0.7` |
+| 最新版本 | `1.0.8` |
+| GitHub Release | `v1.0.8` |
 | 自动更新端点 | 已配置 |
 | 单实例启动 | 已启用 |
 | 仓库可见性 | 公开 |
