@@ -1,57 +1,61 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { ElMessageBox } from 'element-plus';
-import { open, save } from '@tauri-apps/plugin-dialog';
-import PanelCard from '@/components/PanelCard.vue';
-import SvgIcon from '@/components/SvgIcon.vue';
-import { useDictionaryStore } from '@/stores/dictionary';
-import { exportDictionary, importDictionary, previewDictionaryImport } from '@/api/dictionary';
-import { notifyError, notifySuccess } from '@/utils/feedback';
+import { computed, onMounted, reactive, ref, watch } from "vue";
+import { ElMessageBox } from "element-plus";
+import { open, save } from "@tauri-apps/plugin-dialog";
+import PanelCard from "@/components/PanelCard.vue";
+import SvgIcon from "@/components/SvgIcon.vue";
+import { useDictionaryStore } from "@/stores/dictionary";
+import {
+  exportDictionary,
+  importDictionary,
+  previewDictionaryImport,
+} from "@/api/dictionary";
+import { notifyError, notifySuccess } from "@/utils/feedback";
 import type {
   DictionaryConflictStrategy,
   DictionaryImportPreview,
   ExamCategory,
   ExamItem,
-} from '@/types';
+} from "@/types";
 
 /** 与复核页共用同一份字典数据：这里的增删改会立刻反映到复核页。 */
 const dictStore = useDictionaryStore();
 const categories = computed(() => dictStore.categories);
 const items = computed(() => dictStore.items);
 const loading = computed(() => dictStore.loading);
-const selectedCategoryId = ref<string>('');
-const keyword = ref('');
+const selectedCategoryId = ref<string>("");
+const keyword = ref("");
 
 /* ------------------------------ 项目表单 ------------------------------ */
 
 const dialogVisible = ref(false);
-const editingId = ref<string>('');
+const editingId = ref<string>("");
 const saving = ref(false);
 
 const form = reactive({
-  categoryId: '',
-  standardName: '',
-  englishName: '',
-  abbreviation: '',
-  aliases: '',
-  defaultUnit: '',
-  defaultReferenceText: '',
+  categoryId: "",
+  standardName: "",
+  englishName: "",
+  abbreviation: "",
+  aliases: "",
+  defaultUnit: "",
+  defaultReferenceText: "",
   defaultReferenceMin: null as number | null,
   defaultReferenceMax: null as number | null,
-  resultType: 'numeric',
-  description: '',
+  resultType: "numeric",
+  description: "",
   sortOrder: 0,
 });
 
 /* ------------------------------ 分类表单 ------------------------------ */
 
-type CategoryDialogMode = 'create-big' | 'create-sub' | 'edit';
+type CategoryDialogMode = "create-big" | "create-sub" | "edit";
 const categoryDialogVisible = ref(false);
-const categoryDialogMode = ref<CategoryDialogMode>('create-big');
-const categoryEditingId = ref('');
+const categoryDialogMode = ref<CategoryDialogMode>("create-big");
+const categoryEditingId = ref("");
 const categoryForm = reactive({
-  name: '',
-  parentId: '',
+  name: "",
+  parentId: "",
   sortOrder: 0,
 });
 
@@ -69,7 +73,8 @@ const categoryTree = computed<CategoryNode[]>(() => {
     if (parent) parent.children.push(cat);
     else roots.push({ ...cat, children: [] });
   }
-  for (const node of roots) node.children.sort((a, b) => a.sortOrder - b.sortOrder);
+  for (const node of roots)
+    node.children.sort((a, b) => a.sortOrder - b.sortOrder);
   return roots.sort((a, b) => a.sortOrder - b.sortOrder);
 });
 
@@ -100,7 +105,7 @@ const filteredItems = computed(() => {
       if (!kw) return true;
       return (
         i.standardName.toLowerCase().includes(kw) ||
-        (i.abbreviation ?? '').toLowerCase().includes(kw) ||
+        (i.abbreviation ?? "").toLowerCase().includes(kw) ||
         i.aliases.some((a) => a.toLowerCase().includes(kw))
       );
     });
@@ -109,46 +114,50 @@ const filteredItems = computed(() => {
 /* ------------------------------ 项目列表排序 ------------------------------ */
 
 type ItemSortColumn =
-  | 'sortOrder'
-  | 'standardName'
-  | 'abbreviation'
-  | 'aliases'
-  | 'defaultUnit'
-  | 'reference'
-  | 'resultType'
-  | 'categoryName';
-type ItemSortOrder = 'ascending' | 'descending' | null;
+  | "sortOrder"
+  | "standardName"
+  | "abbreviation"
+  | "aliases"
+  | "defaultUnit"
+  | "reference"
+  | "resultType"
+  | "categoryName";
+type ItemSortOrder = "ascending" | "descending" | null;
 
-const sortColumn = ref<ItemSortColumn>('sortOrder');
-const sortOrder = ref<ItemSortOrder>('ascending');
-const zhCollator = new Intl.Collator('zh-CN', { numeric: true, sensitivity: 'base' });
+const sortColumn = ref<ItemSortColumn>("sortOrder");
+const sortOrder = ref<ItemSortOrder>("ascending");
+const zhCollator = new Intl.Collator("zh-CN", {
+  numeric: true,
+  sensitivity: "base",
+});
 
 function sortableText(value: string | null | undefined): string {
-  return (value ?? '').trim().toLowerCase();
+  return (value ?? "").trim().toLowerCase();
 }
 
 function itemSortValue(item: ExamItem, column: ItemSortColumn): string {
   switch (column) {
-    case 'sortOrder':
+    case "sortOrder":
       return String(item.sortOrder);
-    case 'standardName':
+    case "standardName":
       return sortableText(item.standardName);
-    case 'abbreviation':
+    case "abbreviation":
       return sortableText(item.abbreviation);
-    case 'aliases':
-      return sortableText(item.aliases.join('，'));
-    case 'defaultUnit':
+    case "aliases":
+      return sortableText(item.aliases.join("，"));
+    case "defaultUnit":
       return sortableText(item.defaultUnit);
-    case 'reference':
+    case "reference":
       return sortableText(
         item.defaultReferenceText ??
-          (item.defaultReferenceMin !== null || item.defaultReferenceMax !== null
-            ? `${item.defaultReferenceMin ?? ''}-${item.defaultReferenceMax ?? ''}`
-            : ''),
+          (item.defaultReferenceMin !== null ||
+          item.defaultReferenceMax !== null
+            ? `${item.defaultReferenceMin ?? ""}-${item.defaultReferenceMax ?? ""}`
+            : ""),
       );
-    case 'resultType':
+    case "resultType":
       return sortableText(item.resultType);
-    case 'categoryName':
+    case "categoryName":
       return sortableText(item.categoryName);
   }
 }
@@ -156,14 +165,17 @@ function itemSortValue(item: ExamItem, column: ItemSortColumn): string {
 const sortedItems = computed(() => {
   const order = sortOrder.value;
   if (!order) return filteredItems.value;
-  const direction = order === 'ascending' ? 1 : -1;
+  const direction = order === "ascending" ? 1 : -1;
   const column = sortColumn.value;
   return [...filteredItems.value].sort((a, b) => {
-    if (column === 'sortOrder') {
+    if (column === "sortOrder") {
       const cmp = a.sortOrder - b.sortOrder;
       return cmp === 0 ? 0 : cmp * direction;
     }
-    const cmp = zhCollator.compare(itemSortValue(a, column), itemSortValue(b, column));
+    const cmp = zhCollator.compare(
+      itemSortValue(a, column),
+      itemSortValue(b, column),
+    );
     return cmp === 0 ? 0 : cmp * direction;
   });
 });
@@ -175,29 +187,30 @@ function onItemSortChange({
   prop: string;
   order: ItemSortOrder;
 }): void {
-  sortColumn.value = (prop || 'sortOrder') as ItemSortColumn;
+  sortColumn.value = (prop || "sortOrder") as ItemSortColumn;
   sortOrder.value = order;
 }
 
 const editingCategoryName = computed(
-  () => categories.value.find((c) => c.id === selectedCategoryId.value)?.name ?? '',
+  () =>
+    categories.value.find((c) => c.id === selectedCategoryId.value)?.name ?? "",
 );
 
 /* ------------------------------ 字典导入 / 导出 ------------------------------ */
 
 const exportVisible = ref(false);
-const exportFormat = ref<'json' | 'csv'>('json');
+const exportFormat = ref<"json" | "csv">("json");
 const exporting = ref(false);
 
 const importVisible = ref(false);
-const importPath = ref('');
-const importFileName = ref('');
+const importPath = ref("");
+const importFileName = ref("");
 const importPreview = ref<DictionaryImportPreview | null>(null);
-const importStrategy = ref<DictionaryConflictStrategy>('skip');
+const importStrategy = ref<DictionaryConflictStrategy>("skip");
 const importing = ref(false);
 
 async function openExport(): Promise<void> {
-  exportFormat.value = 'json';
+  exportFormat.value = "json";
   exportVisible.value = true;
 }
 
@@ -205,12 +218,12 @@ async function doExport(): Promise<void> {
   exporting.value = true;
   try {
     const target = await save({
-      title: '导出检查字典',
+      title: "导出检查字典",
       defaultPath: `HealthTrace-字典-${new Date().toISOString().slice(0, 10)}.${exportFormat.value}`,
       filters: [
-        exportFormat.value === 'json'
-          ? { name: 'JSON 文件', extensions: ['json'] }
-          : { name: 'CSV 文件', extensions: ['csv'] },
+        exportFormat.value === "json"
+          ? { name: "JSON 文件", extensions: ["json"] }
+          : { name: "CSV 文件", extensions: ["csv"] },
       ],
     });
     if (!target) return;
@@ -225,19 +238,19 @@ async function doExport(): Promise<void> {
 }
 
 async function openImport(): Promise<void> {
-  importPath.value = '';
-  importFileName.value = '';
+  importPath.value = "";
+  importFileName.value = "";
   importPreview.value = null;
-  importStrategy.value = 'skip';
+  importStrategy.value = "skip";
   importVisible.value = true;
 }
 
 async function chooseImportFile(): Promise<void> {
   try {
     const selected = await open({
-      title: '选择字典文件',
+      title: "选择字典文件",
       multiple: false,
-      filters: [{ name: '字典文件', extensions: ['json', 'csv'] }],
+      filters: [{ name: "字典文件", extensions: ["json", "csv"] }],
     });
     if (!selected || Array.isArray(selected)) return;
     importPath.value = selected;
@@ -253,7 +266,10 @@ async function doImport(): Promise<void> {
   if (!importPath.value) return;
   importing.value = true;
   try {
-    const result = await importDictionary(importPath.value, importStrategy.value);
+    const result = await importDictionary(
+      importPath.value,
+      importStrategy.value,
+    );
     notifySuccess(
       `导入完成：新增分类 ${result.categoriesAdded}、更新分类 ${result.categoriesUpdated}、` +
         `新增项目 ${result.itemsAdded}、更新项目 ${result.itemsUpdated}（跳过 ${result.itemsSkipped}）。`,
@@ -270,7 +286,7 @@ async function doImport(): Promise<void> {
 /* ------------------------------ 分类手风琴 ------------------------------ */
 
 /** 当前展开的大分类 ID；空表示全部收起。单开模式：展开一个会收起其他。 */
-const expandedCategoryId = ref<string>('');
+const expandedCategoryId = ref<string>("");
 
 /** 首次拿到分类数据时默认展开第一个含子分类的大分类（仅初始化一次）。 */
 let accordionInitialized = false;
@@ -287,7 +303,8 @@ function toggleCategory(node: CategoryNode): void {
   // 点击大分类：手风琴展开/收起，同时把列表范围切到该大类及其全部子分类。
   // 与旧行为（只按大类 id 精确过滤 → 因项目都挂在子类下而必然为空）不同，
   // 现在由 activeCategoryIds 展开为「大类 + 子类」，右侧始终有内容。
-  expandedCategoryId.value = expandedCategoryId.value === node.id ? '' : node.id;
+  expandedCategoryId.value =
+    expandedCategoryId.value === node.id ? "" : node.id;
   selectedCategoryId.value = node.id;
 }
 
@@ -304,7 +321,7 @@ async function load(): Promise<void> {
       selectedCategoryId.value &&
       !categories.value.some((c) => c.id === selectedCategoryId.value)
     ) {
-      selectedCategoryId.value = '';
+      selectedCategoryId.value = "";
     }
   } catch (err) {
     notifyError(err);
@@ -319,23 +336,23 @@ function categoryCount(categoryId: string): number {
 /* ------------------------------ 项目新增 / 编辑 / 删除 ------------------------------ */
 
 function openCreate(): void {
-  editingId.value = '';
+  editingId.value = "";
   Object.assign(form, {
     categoryId:
       selectedCategoryId.value ||
       categoryTree.value.find((c) => c.children.length > 0)?.children[0]?.id ||
       categoryTree.value.find((c) => c.children.length === 0)?.id ||
-      '',
-    standardName: '',
-    englishName: '',
-    abbreviation: '',
-    aliases: '',
-    defaultUnit: '',
-    defaultReferenceText: '',
+      "",
+    standardName: "",
+    englishName: "",
+    abbreviation: "",
+    aliases: "",
+    defaultUnit: "",
+    defaultReferenceText: "",
     defaultReferenceMin: null,
     defaultReferenceMax: null,
-    resultType: 'numeric',
-    description: '',
+    resultType: "numeric",
+    description: "",
     sortOrder: 0,
   });
   dialogVisible.value = true;
@@ -346,15 +363,15 @@ function openEdit(item: ExamItem): void {
   Object.assign(form, {
     categoryId: item.categoryId,
     standardName: item.standardName,
-    englishName: item.englishName ?? '',
-    abbreviation: item.abbreviation ?? '',
-    aliases: item.aliases.join('，'),
-    defaultUnit: item.defaultUnit ?? '',
-    defaultReferenceText: item.defaultReferenceText ?? '',
+    englishName: item.englishName ?? "",
+    abbreviation: item.abbreviation ?? "",
+    aliases: item.aliases.join("，"),
+    defaultUnit: item.defaultUnit ?? "",
+    defaultReferenceText: item.defaultReferenceText ?? "",
     defaultReferenceMin: item.defaultReferenceMin,
     defaultReferenceMax: item.defaultReferenceMax,
     resultType: item.resultType,
-    description: item.description ?? '',
+    description: item.description ?? "",
     sortOrder: item.sortOrder,
   });
   dialogVisible.value = true;
@@ -362,11 +379,11 @@ function openEdit(item: ExamItem): void {
 
 async function submitDialog(): Promise<void> {
   if (!form.standardName.trim()) {
-    notifyError(new Error('标准项目名称不能为空。'));
+    notifyError(new Error("标准项目名称不能为空。"));
     return;
   }
   if (!form.categoryId) {
-    notifyError(new Error('请选择所属分类。'));
+    notifyError(new Error("请选择所属分类。"));
     return;
   }
   saving.value = true;
@@ -393,7 +410,7 @@ async function submitDialog(): Promise<void> {
         description: form.description.trim(),
         sortOrder: form.sortOrder,
       });
-      notifySuccess('字典项目已更新，复核页与已确认结果将同步最新定义。');
+      notifySuccess("字典项目已更新，复核页与已确认结果将同步最新定义。");
     } else {
       await dictStore.createItem({
         categoryId: form.categoryId,
@@ -407,7 +424,7 @@ async function submitDialog(): Promise<void> {
         description: form.description.trim() || null,
         sortOrder: form.sortOrder,
       });
-      notifySuccess('字典项目已新增，导入识别与复核补充均可使用。');
+      notifySuccess("字典项目已新增，导入识别与复核补充均可使用。");
     }
     dialogVisible.value = false;
   } catch (err) {
@@ -421,15 +438,15 @@ async function removeItem(item: ExamItem): Promise<void> {
   try {
     await ElMessageBox.confirm(
       `确认删除字典项目「${item.standardName}」？若已有正式检测结果引用，将被拒绝删除。`,
-      '删除字典项目',
-      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+      "删除字典项目",
+      { confirmButtonText: "删除", cancelButtonText: "取消", type: "warning" },
     );
   } catch {
     return;
   }
   try {
     await dictStore.removeItem(item.id);
-    notifySuccess('字典项目已删除，复核页同步生效。');
+    notifySuccess("字典项目已删除，复核页同步生效。");
   } catch (err) {
     notifyError(err);
   }
@@ -439,32 +456,43 @@ async function removeItem(item: ExamItem): Promise<void> {
 
 const categoryDialogTitle = computed(() => {
   switch (categoryDialogMode.value) {
-    case 'create-big': return '新增大分类';
-    case 'create-sub': return '新增子分类';
-    default: return '编辑分类';
+    case "create-big":
+      return "新增大分类";
+    case "create-sub":
+      return "新增子分类";
+    default:
+      return "编辑分类";
   }
 });
 
 function openCreateBigCategory(): void {
-  categoryDialogMode.value = 'create-big';
-  categoryEditingId.value = '';
-  Object.assign(categoryForm, { name: '', parentId: '', sortOrder: categories.value.length * 10 + 10 });
+  categoryDialogMode.value = "create-big";
+  categoryEditingId.value = "";
+  Object.assign(categoryForm, {
+    name: "",
+    parentId: "",
+    sortOrder: categories.value.length * 10 + 10,
+  });
   categoryDialogVisible.value = true;
 }
 
 function openCreateSubCategory(parent: CategoryNode): void {
-  categoryDialogMode.value = 'create-sub';
-  categoryEditingId.value = '';
-  Object.assign(categoryForm, { name: '', parentId: parent.id, sortOrder: parent.children.length * 10 + 10 });
+  categoryDialogMode.value = "create-sub";
+  categoryEditingId.value = "";
+  Object.assign(categoryForm, {
+    name: "",
+    parentId: parent.id,
+    sortOrder: parent.children.length * 10 + 10,
+  });
   categoryDialogVisible.value = true;
 }
 
 function openEditCategory(category: ExamCategory): void {
-  categoryDialogMode.value = 'edit';
+  categoryDialogMode.value = "edit";
   categoryEditingId.value = category.id;
   Object.assign(categoryForm, {
     name: category.name,
-    parentId: category.parentId ?? '',
+    parentId: category.parentId ?? "",
     sortOrder: category.sortOrder,
   });
   categoryDialogVisible.value = true;
@@ -473,7 +501,7 @@ function openEditCategory(category: ExamCategory): void {
 async function submitCategoryDialog(): Promise<void> {
   const name = categoryForm.name.trim();
   if (!name) {
-    notifyError(new Error('分类名称不能为空。'));
+    notifyError(new Error("分类名称不能为空。"));
     return;
   }
   saving.value = true;
@@ -483,12 +511,16 @@ async function submitCategoryDialog(): Promise<void> {
       parentId: categoryForm.parentId.trim() || null,
       sortOrder: categoryForm.sortOrder,
     };
-    if (categoryDialogMode.value === 'edit') {
+    if (categoryDialogMode.value === "edit") {
       await dictStore.updateCategory(categoryEditingId.value, payload);
-      notifySuccess('分类已更新。');
+      notifySuccess("分类已更新。");
     } else {
       await dictStore.createCategory(payload);
-      notifySuccess(categoryDialogMode.value === 'create-big' ? '大分类已新增。' : '子分类已新增。');
+      notifySuccess(
+        categoryDialogMode.value === "create-big"
+          ? "大分类已新增。"
+          : "子分类已新增。",
+      );
     }
     categoryDialogVisible.value = false;
   } catch (err) {
@@ -498,37 +530,49 @@ async function submitCategoryDialog(): Promise<void> {
   }
 }
 
-async function removeCategory(category: ExamCategory & { children?: ExamCategory[] }): Promise<void> {
+async function removeCategory(
+  category: ExamCategory & { children?: ExamCategory[] },
+): Promise<void> {
   const used = categoryCount(category.id);
   if (used > 0) {
-    notifyError(new Error(`「${category.name}」下还有 ${used} 个项目，请先删除或转移。`));
+    notifyError(
+      new Error(`「${category.name}」下还有 ${used} 个项目，请先删除或转移。`),
+    );
     return;
   }
   const childCount = category.children?.length ?? 0;
   if (childCount > 0) {
-    notifyError(new Error(`「${category.name}」下还有 ${childCount} 个子分类，请先删除或转移。`));
+    notifyError(
+      new Error(
+        `「${category.name}」下还有 ${childCount} 个子分类，请先删除或转移。`,
+      ),
+    );
     return;
   }
   try {
-    await ElMessageBox.confirm(`确认删除分类「${category.name}」？`, '删除分类', {
-      confirmButtonText: '删除',
-      cancelButtonText: '取消',
-      type: 'warning',
-    });
+    await ElMessageBox.confirm(
+      `确认删除分类「${category.name}」？`,
+      "删除分类",
+      {
+        confirmButtonText: "删除",
+        cancelButtonText: "取消",
+        type: "warning",
+      },
+    );
   } catch {
     return;
   }
   try {
     await dictStore.removeCategory(category.id);
-    if (selectedCategoryId.value === category.id) selectedCategoryId.value = '';
-    notifySuccess('分类已删除。');
+    if (selectedCategoryId.value === category.id) selectedCategoryId.value = "";
+    notifySuccess("分类已删除。");
   } catch (err) {
     notifyError(err);
   }
 }
 
 function resultTypeLabel(value: string): string {
-  return value === 'qualitative' ? '定性' : '数值';
+  return value === "qualitative" ? "定性" : "数值";
 }
 
 function referenceLabel(item: ExamItem): string {
@@ -536,7 +580,7 @@ function referenceLabel(item: ExamItem): string {
   if (item.defaultReferenceMin !== null && item.defaultReferenceMax !== null) {
     return `${item.defaultReferenceMin} - ${item.defaultReferenceMax}`;
   }
-  return '—';
+  return "—";
 }
 
 onMounted(load);
@@ -560,9 +604,17 @@ onMounted(load);
       <PanelCard title="分类" class="category-card">
         <template #extra>
           <div class="cat-toolbar">
-            <el-button link type="primary" size="small" @click="openExport">导出</el-button>
-            <el-button link type="primary" size="small" @click="openImport">导入</el-button>
-            <el-icon class="cat-add" title="新增大分类" @click="openCreateBigCategory">
+            <el-button link type="primary" size="small" @click="openExport"
+              >导出</el-button
+            >
+            <el-button link type="primary" size="small" @click="openImport"
+              >导入</el-button
+            >
+            <el-icon
+              class="cat-add"
+              title="新增大分类"
+              @click="openCreateBigCategory"
+            >
               <SvgIcon name="plus" :size="14" />
             </el-icon>
           </div>
@@ -573,7 +625,7 @@ onMounted(load);
           @click="selectedCategoryId = ''"
         >
           <span>全部项目</span>
-          <span class="count">{{ categoryCount('') }}</span>
+          <span class="count">{{ categoryCount("") }}</span>
         </div>
         <div v-for="node in categoryTree" :key="node.id" class="category-group">
           <div
@@ -587,20 +639,34 @@ onMounted(load);
             :title="expandedCategoryId === node.id ? '点击收起' : '点击展开'"
             @click="toggleCategory(node)"
           >
-            <el-icon class="chevron" :class="{ 'is-open': expandedCategoryId === node.id }">
+            <el-icon
+              class="chevron"
+              :class="{ 'is-open': expandedCategoryId === node.id }"
+            >
               <SvgIcon name="chevron-down" :size="14" />
             </el-icon>
             <span class="cat-name group-name">{{ node.name }}</span>
             <span class="cat-actions">
-              <el-icon class="cat-btn" title="新增子分类" @click.stop="openCreateSubCategory(node)">
+              <el-icon
+                class="cat-btn"
+                title="新增子分类"
+                @click.stop="openCreateSubCategory(node)"
+              >
                 <SvgIcon name="plus" :size="13" />
               </el-icon>
-              <el-icon class="cat-btn" title="编辑" @click.stop="openEditCategory(node)">
+              <el-icon
+                class="cat-btn"
+                title="编辑"
+                @click.stop="openEditCategory(node)"
+              >
                 <SvgIcon name="edit" :size="13" />
               </el-icon>
               <el-icon
                 class="cat-btn"
-                :class="{ disabled: node.children.length > 0 || categoryCount(node.id) > 0 }"
+                :class="{
+                  disabled:
+                    node.children.length > 0 || categoryCount(node.id) > 0,
+                }"
                 title="删除（仅空分类）"
                 @click.stop="removeCategory(node)"
               >
@@ -608,7 +674,10 @@ onMounted(load);
               </el-icon>
             </span>
           </div>
-          <div class="accordion-panel" :class="{ 'is-open': expandedCategoryId === node.id }">
+          <div
+            class="accordion-panel"
+            :class="{ 'is-open': expandedCategoryId === node.id }"
+          >
             <div class="accordion-panel-inner">
               <div
                 v-for="sub in node.children"
@@ -620,7 +689,11 @@ onMounted(load);
                 <span class="cat-name">{{ sub.name }}</span>
                 <span class="cat-actions">
                   <span class="count">{{ categoryCount(sub.id) }}</span>
-                  <el-icon class="cat-btn" title="编辑" @click.stop="openEditCategory(sub)">
+                  <el-icon
+                    class="cat-btn"
+                    title="编辑"
+                    @click.stop="openEditCategory(sub)"
+                  >
                     <SvgIcon name="edit" :size="13" />
                   </el-icon>
                   <el-icon
@@ -633,7 +706,9 @@ onMounted(load);
                   </el-icon>
                 </span>
               </div>
-              <div v-if="!node.children.length" class="accordion-empty">暂无子分类</div>
+              <div v-if="!node.children.length" class="accordion-empty">
+                暂无子分类
+              </div>
             </div>
           </div>
         </div>
@@ -652,7 +727,9 @@ onMounted(load);
           >
             <template #prefix><SvgIcon name="search" :size="14" /></template>
           </el-input>
-          <span class="hint">共 {{ filteredItems.length }} 个项目 · 点击列名排序</span>
+          <span class="hint"
+            >共 {{ filteredItems.length }} 个项目 · 点击列名排序</span
+          >
         </div>
 
         <el-table
@@ -663,7 +740,12 @@ onMounted(load);
           :default-sort="{ prop: sortColumn, order: sortOrder }"
           @sort-change="onItemSortChange"
         >
-          <el-table-column prop="sortOrder" label="排序" width="72" sortable="custom">
+          <el-table-column
+            prop="sortOrder"
+            label="排序"
+            width="72"
+            sortable="custom"
+          >
             <template #default="{ row }">{{ row.sortOrder }}</template>
           </el-table-column>
           <el-table-column
@@ -676,29 +758,67 @@ onMounted(load);
           <el-table-column
             prop="abbreviation"
             label="缩写"
-            width="68"
+            width="150"
             show-overflow-tooltip
             sortable="custom"
           />
-          <el-table-column prop="aliases" label="别名" min-width="130" show-overflow-tooltip sortable="custom">
+          <el-table-column
+            prop="aliases"
+            label="别名"
+            min-width="200"
+            show-overflow-tooltip
+            sortable="custom"
+          >
             <template #default="{ row }">
-              {{ row.aliases.length ? row.aliases.join('，') : '—' }}
+              {{ row.aliases.length ? row.aliases.join("，") : "—" }}
             </template>
           </el-table-column>
-          <el-table-column prop="defaultUnit" label="单位" width="80" sortable="custom">
-            <template #default="{ row }">{{ row.defaultUnit || '—' }}</template>
+          <el-table-column
+            prop="defaultUnit"
+            label="单位"
+            width="100"
+            sortable="custom"
+          >
+            <template #default="{ row }">{{ row.defaultUnit || "—" }}</template>
           </el-table-column>
-          <el-table-column prop="reference" label="参考范围" width="120" show-overflow-tooltip sortable="custom">
+          <el-table-column
+            prop="reference"
+            label="参考范围"
+            width="150"
+            show-overflow-tooltip
+            sortable="custom"
+          >
             <template #default="{ row }">{{ referenceLabel(row) }}</template>
           </el-table-column>
-          <el-table-column prop="resultType" label="类型" width="72" sortable="custom">
-            <template #default="{ row }">{{ resultTypeLabel(row.resultType) }}</template>
+          <el-table-column
+            prop="resultType"
+            label="类型"
+            width="80"
+            sortable="custom"
+          >
+            <template #default="{ row }">{{
+              resultTypeLabel(row.resultType)
+            }}</template>
           </el-table-column>
-          <el-table-column prop="categoryName" label="分类" width="140" sortable="custom" />
+          <el-table-column
+            prop="categoryName"
+            label="分类"
+            show-overflow-tooltip
+            width="200"
+            sortable="custom"
+          />
           <el-table-column label="操作" width="104" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" size="small" @click="removeItem(row)">删除</el-button>
+              <el-button link type="primary" size="small" @click="openEdit(row)"
+                >编辑</el-button
+              >
+              <el-button
+                link
+                type="danger"
+                size="small"
+                @click="removeItem(row)"
+                >删除</el-button
+              >
             </template>
           </el-table-column>
           <template #empty>没有匹配的项目</template>
@@ -714,7 +834,11 @@ onMounted(load);
     >
       <el-form label-width="100px">
         <el-form-item label="标准名" required>
-          <el-input v-model="form.standardName" maxlength="40" placeholder="如：谷丙转氨酶" />
+          <el-input
+            v-model="form.standardName"
+            maxlength="40"
+            placeholder="如：谷丙转氨酶"
+          />
         </el-form-item>
         <el-form-item label="所属分类" required>
           <el-select v-model="form.categoryId" style="width: 100%">
@@ -734,28 +858,65 @@ onMounted(load);
           </el-select>
         </el-form-item>
         <el-form-item label="排序值">
-          <el-input-number v-model="form.sortOrder" :min="0" :max="999999" :step="10" style="width: 100%" />
+          <el-input-number
+            v-model="form.sortOrder"
+            :min="0"
+            :max="999999"
+            :step="10"
+            style="width: 100%"
+          />
         </el-form-item>
         <el-form-item label="英文名">
-          <el-input v-model="form.englishName" maxlength="80" placeholder="如：Alanine aminotransferase" />
+          <el-input
+            v-model="form.englishName"
+            maxlength="80"
+            placeholder="如：Alanine aminotransferase"
+          />
         </el-form-item>
         <el-form-item label="缩写">
-          <el-input v-model="form.abbreviation" maxlength="20" placeholder="如：ALT" />
+          <el-input
+            v-model="form.abbreviation"
+            maxlength="20"
+            placeholder="如：ALT"
+          />
         </el-form-item>
         <el-form-item label="别名">
-          <el-input v-model="form.aliases" placeholder="用逗号分隔，如：丙氨酸氨基转移酶,GPT" />
+          <el-input
+            v-model="form.aliases"
+            placeholder="用逗号分隔，如：丙氨酸氨基转移酶,GPT"
+          />
         </el-form-item>
         <el-form-item label="默认单位">
-          <el-input v-model="form.defaultUnit" maxlength="20" placeholder="如：U/L" />
+          <el-input
+            v-model="form.defaultUnit"
+            maxlength="20"
+            placeholder="如：U/L"
+          />
         </el-form-item>
         <el-form-item label="参考范围">
-          <el-input v-model="form.defaultReferenceText" maxlength="60" placeholder="如：9-50、阴性(-)" />
+          <el-input
+            v-model="form.defaultReferenceText"
+            maxlength="60"
+            placeholder="如：9-50、阴性(-)"
+          />
         </el-form-item>
         <el-form-item label="参考区间">
           <div class="ref-range">
-            <el-input-number v-model="form.defaultReferenceMin" :precision="3" :step="0.1" placeholder="下限" style="width: 100%" />
+            <el-input-number
+              v-model="form.defaultReferenceMin"
+              :precision="3"
+              :step="0.1"
+              placeholder="下限"
+              style="width: 100%"
+            />
             <span class="ref-dash">-</span>
-            <el-input-number v-model="form.defaultReferenceMax" :precision="3" :step="0.1" placeholder="上限" style="width: 100%" />
+            <el-input-number
+              v-model="form.defaultReferenceMax"
+              :precision="3"
+              :step="0.1"
+              placeholder="上限"
+              style="width: 100%"
+            />
           </div>
         </el-form-item>
         <el-form-item label="结果类型">
@@ -765,38 +926,67 @@ onMounted(load);
           </el-select>
         </el-form-item>
         <el-form-item label="说明">
-          <el-input v-model="form.description" type="textarea" :rows="2" maxlength="200" />
+          <el-input
+            v-model="form.description"
+            type="textarea"
+            :rows="2"
+            maxlength="200"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitDialog">保存</el-button>
+        <el-button type="primary" :loading="saving" @click="submitDialog"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
 
-    <el-dialog v-model="categoryDialogVisible" :title="categoryDialogTitle" width="420px" destroy-on-close>
+    <el-dialog
+      v-model="categoryDialogVisible"
+      :title="categoryDialogTitle"
+      width="420px"
+      destroy-on-close
+    >
       <el-form label-width="88px">
         <el-form-item label="分类名称" required>
           <el-input v-model="categoryForm.name" maxlength="20" />
         </el-form-item>
         <el-form-item label="上级分类">
-          <el-select v-model="categoryForm.parentId" clearable placeholder="不选则为大分类" style="width: 100%">
+          <el-select
+            v-model="categoryForm.parentId"
+            clearable
+            placeholder="不选则为大分类"
+            style="width: 100%"
+          >
             <el-option
               v-for="node in categoryTree"
               :key="node.id"
               :value="node.id"
               :label="node.name"
-              :disabled="categoryDialogMode === 'edit' && node.id === categoryEditingId"
+              :disabled="
+                categoryDialogMode === 'edit' && node.id === categoryEditingId
+              "
             />
           </el-select>
         </el-form-item>
         <el-form-item label="排序值">
-          <el-input-number v-model="categoryForm.sortOrder" :min="0" :max="9999" style="width: 100%" />
+          <el-input-number
+            v-model="categoryForm.sortOrder"
+            :min="0"
+            :max="9999"
+            style="width: 100%"
+          />
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="categoryDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitCategoryDialog">保存</el-button>
+        <el-button
+          type="primary"
+          :loading="saving"
+          @click="submitCategoryDialog"
+          >保存</el-button
+        >
       </template>
     </el-dialog>
 
@@ -815,9 +1005,16 @@ onMounted(load);
           </div>
           <div class="export-head-copy">
             <div class="export-title">导出检查字典</div>
-            <div class="export-subtitle">导出完整分类树与字典项目，不含个人隐私数据与报告结果。</div>
+            <div class="export-subtitle">
+              导出完整分类树与字典项目，不含个人隐私数据与报告结果。
+            </div>
           </div>
-          <button type="button" class="export-close" aria-label="关闭" @click="exportVisible = false">
+          <button
+            type="button"
+            class="export-close"
+            aria-label="关闭"
+            @click="exportVisible = false"
+          >
             <SvgIcon name="close" :size="14" />
           </button>
         </div>
@@ -837,7 +1034,9 @@ onMounted(load);
               <span class="export-format-title">JSON</span>
               <span class="export-badge">推荐</span>
             </span>
-            <span class="export-format-desc">保留全部字段<br>适合备份与再导入</span>
+            <span class="export-format-desc"
+              >保留全部字段<br />适合备份与再导入</span
+            >
           </button>
           <button
             type="button"
@@ -851,7 +1050,9 @@ onMounted(load);
               <span class="export-radio" />
               <span class="export-format-title">CSV</span>
             </span>
-            <span class="export-format-desc">可用 Excel 编辑<br>字段会适当简化</span>
+            <span class="export-format-desc"
+              >可用 Excel 编辑<br />字段会适当简化</span
+            >
           </button>
         </div>
 
@@ -876,21 +1077,31 @@ onMounted(load);
       <template #footer>
         <div class="export-footer">
           <el-button @click="exportVisible = false">取消</el-button>
-          <el-button type="primary" :loading="exporting" @click="doExport">选择位置并导出</el-button>
+          <el-button type="primary" :loading="exporting" @click="doExport"
+            >选择位置并导出</el-button
+          >
         </div>
       </template>
     </el-dialog>
 
     <!-- 导入字典 -->
-    <el-dialog v-model="importVisible" title="导入检查字典" width="520px" destroy-on-close>
-      <p class="io-hint">支持 JSON / CSV 文件。导入前会先备份当前字典，失败自动回滚。</p>
+    <el-dialog
+      v-model="importVisible"
+      title="导入检查字典"
+      width="520px"
+      destroy-on-close
+    >
+      <p class="io-hint">
+        支持 JSON / CSV 文件。导入前会先备份当前字典，失败自动回滚。
+      </p>
       <el-button plain style="width: 100%" @click="chooseImportFile">
-        {{ importFileName || '选择字典文件（.json / .csv）' }}
+        {{ importFileName || "选择字典文件（.json / .csv）" }}
       </el-button>
       <div v-if="importPreview" class="io-preview">
         <div><b>文件：</b>{{ importFileName }}</div>
         <div>
-          <b>将导入：</b>{{ importPreview.categoryCount }} 个分类 · {{ importPreview.itemCount }} 个项目
+          <b>将导入：</b>{{ importPreview.categoryCount }} 个分类 ·
+          {{ importPreview.itemCount }} 个项目
           <span v-if="importPreview.conflicts.length" class="io-warn">
             （{{ importPreview.conflicts.length }} 个同名项目需处理）
           </span>
@@ -1027,7 +1238,9 @@ onMounted(load);
   width: 14px;
   margin-right: 4px;
   color: var(--ht-text-3, #9ca3af);
-  transition: transform 0.26s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s ease;
+  transition:
+    transform 0.26s cubic-bezier(0.4, 0, 0.2, 1),
+    color 0.2s ease;
 }
 
 .chevron.is-open {
@@ -1256,7 +1469,9 @@ onMounted(load);
   color: var(--ht-text);
   padding: 14px;
   cursor: pointer;
-  transition: border-color 0.18s ease, background 0.18s ease;
+  transition:
+    border-color 0.18s ease,
+    background 0.18s ease;
 }
 
 .export-format-card:hover {
