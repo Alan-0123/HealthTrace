@@ -691,10 +691,10 @@ onMounted(load);
           <el-table-column prop="reference" label="参考范围" width="120" show-overflow-tooltip sortable="custom">
             <template #default="{ row }">{{ referenceLabel(row) }}</template>
           </el-table-column>
-          <el-table-column prop="resultType" label="类型" width="64" sortable="custom">
+          <el-table-column prop="resultType" label="类型" width="72" sortable="custom">
             <template #default="{ row }">{{ resultTypeLabel(row.resultType) }}</template>
           </el-table-column>
-          <el-table-column prop="categoryName" label="分类" width="96" sortable="custom" />
+          <el-table-column prop="categoryName" label="分类" width="140" sortable="custom" />
           <el-table-column label="操作" width="104" fixed="right">
             <template #default="{ row }">
               <el-button link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
