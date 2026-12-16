@@ -5,7 +5,7 @@
 1. **开发者如何发布新版本代码与安装包**
 2. **使用者如何在本地软件里更新到新版本**
 
-当前版本：`1.0.8`
+当前版本：`1.0.9`
 当前更新源：`https://github.com/Alan-0123/HealthTrace/releases/latest/download/latest.json`
 
 ---
@@ -42,9 +42,9 @@ pnpm release:latest
 
 ## 一、使用者：如何更新本地软件
 
-### 1. 从旧版本升级到 1.0.8
+### 1. 从旧版本升级到 1.0.9
 
-旧版本 `1.0.0` 没有内置更新器，需要先手动安装一次带更新器的版本；也可以直接从 GitHub Release 下载最新版 `1.0.8` 安装。
+旧版本 `1.0.0` 没有内置更新器，需要先手动安装一次带更新器的版本；也可以直接从 GitHub Release 下载最新版 `1.0.9` 安装。
 
 下载：
 
@@ -55,12 +55,12 @@ https://github.com/Alan-0123/HealthTrace/releases/latest
 下载文件：
 
 ```text
-HealthTrace_1.0.8_x64-setup.exe
+HealthTrace_1.0.9_x64-setup.exe
 ```
 
 直接运行安装包即可。**不需要先卸载旧版本**。
 
-已安装 `1.0.7` 的用户，可以直接在应用内检查更新到 `1.0.8`。
+已安装 `1.0.7` 的用户，可以直接在应用内检查更新到 `1.0.9`。
 
 ### 2. 以后如何更新
 
@@ -123,7 +123,7 @@ C:\Users\Micro\AppData\Roaming\com.healthtrace.desktop\
 例如当前应为：
 
 ```text
-1.0.8
+1.0.9
 ```
 
 ### 5. 如果更新失败
@@ -164,10 +164,10 @@ C:\Users\Micro\AppData\Roaming\com.healthtrace.desktop\
 | `src-tauri/Cargo.toml` | `[package] version` |
 | `src-tauri/tauri.conf.json` | `version` |
 
-例如从 `1.0.7` 升到 `1.0.8`：
+例如从 `1.0.7` 升到 `1.0.9`：
 
 ```json
-"version": "1.0.8"
+"version": "1.0.9"
 ```
 
 不要只改一个文件。Updater 判断是否有新版本，依据的是应用内置版本与 `latest.json` 的版本比较。
@@ -368,11 +368,13 @@ meta.json
 
 | 项目 | 状态 |
 |---|---|
-| 最新版本 | `1.0.8` |
-| GitHub Release | `v1.0.8` |
+| 最新版本 | `1.0.9` |
+| GitHub Release | `v1.0.9` |
 | 自动更新端点 | 已配置 |
 | 单实例启动 | 已启用 |
 | 仓库可见性 | 公开 |
 | 签名校验 | 已启用 |
 | 旧版 1.0.0 | 需手动安装一次带更新器的版本 |
 | 之后版本 | 支持应用内更新 |
+
+补充说明：从 `1.0.9` 起，优化字典匹配。
