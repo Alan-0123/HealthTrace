@@ -8,7 +8,7 @@ use crate::utils;
 use rusqlite::{Connection, OptionalExtension};
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -156,6 +156,16 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         apply_v11(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (11, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 12 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v12(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (12, ?1)",
             [utils::now_ms()],
         )?;
         tx.commit()?;
@@ -1353,6 +1363,46 @@ fn apply_v11(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v12：种子化自动备份与关闭窗口行为配置，并为备份记录增加来源标记。
+///
+/// - 开关属于非敏感配置，存入 system_config 键值表；使用 INSERT OR IGNORE，不覆盖用户已有值。
+/// - backup_record 增加 source 列（manual/auto），用于自动备份清理时只删除自动备份，
+///   绝不触碰用户手动创建的备份；已有记录回填为 manual。
+/// - 极老库缺少对应表时跳过对应部分，不阻塞升级。
+fn apply_v12(conn: &Connection) -> AppResult<()> {
+    let table_exists = |name: &str| -> AppResult<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )? == 1)
+    };
+
+    if table_exists("system_config")? {
+        let now = utils::now_ms();
+        let rows = [
+            ("auto_backup_mode", "off"),
+            ("auto_backup_keep", "5"),
+            ("auto_backup_include_files", "1"),
+            ("close_behavior", "exit"),
+        ];
+        for (key, value) in rows {
+            conn.execute(
+                "INSERT OR IGNORE INTO system_config (key, value, updated_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![key, value, now],
+            )?;
+        }
+    }
+
+    if table_exists("backup_record")? && !column_exists(conn, "backup_record", "source")? {
+        conn.execute_batch(
+            "ALTER TABLE backup_record ADD COLUMN source TEXT NOT NULL DEFAULT 'manual';
+             UPDATE backup_record SET source = 'manual' WHERE source IS NULL OR source = '';",
+        )?;
+    }
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -1368,6 +1418,43 @@ fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn v12_seeds_backup_and_close_config_without_overwrite() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE system_config (
+                key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
+             );
+             INSERT INTO system_config (key, value, updated_at) VALUES ('auto_backup_keep', '9', 1);
+             CREATE TABLE backup_record (
+                id TEXT PRIMARY KEY, file_path TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'success',
+                created_at INTEGER NOT NULL
+             );
+             INSERT INTO backup_record (id, file_path, created_at) VALUES ('b1', '/tmp/old.htbak', 1);",
+        )
+        .unwrap();
+
+        apply_v12(&conn).unwrap();
+
+        let get = |key: &str| -> String {
+            conn.query_row(
+                "SELECT value FROM system_config WHERE key = ?1",
+                [key],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!(get("auto_backup_mode"), "off");
+        assert_eq!(get("auto_backup_keep"), "9"); // 不覆盖用户已有值
+        assert_eq!(get("auto_backup_include_files"), "1");
+        assert_eq!(get("close_behavior"), "exit");
+
+        let source: String = conn
+            .query_row("SELECT source FROM backup_record WHERE id = 'b1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(source, "manual"); // 历史记录回填为手动
+    }
 
     /// 模拟已有 v3 数据库升级：新列需要补齐，用户自定义分类/项目不得丢失；
     /// v5 会把旧三类报告类型归一化为新四类口径。
@@ -1421,7 +1508,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
 
         let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
             .query_row(
@@ -1652,7 +1739,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert!(column_exists(&conn, "medical_report", "category_id").unwrap());
 
         let value = |id: &str| -> Option<String> {
@@ -1687,7 +1774,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 11);
+        assert_eq!(version, 12);
         assert!(column_exists(&conn, "examination_item", "sort_order").unwrap());
 
         let order = |id: &str| -> i64 {

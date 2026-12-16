@@ -528,6 +528,11 @@ export interface BackupRecord {
   createdAt: number;
 }
 
+export interface DeleteBackupOutcome {
+  fileMissing: boolean;
+  fileName: string;
+}
+
 export interface BackupStatus {
   backupDir: string;
   count: number;
@@ -589,12 +594,18 @@ export interface DashboardSummary {
 }
 
 export type UiThemeMode = 'light' | 'dark' | 'system';
+export type AutoBackupMode = 'off' | 'on_exit' | 'weekly' | 'monthly';
+export type CloseBehavior = 'exit' | 'minimize_to_tray';
 
 export interface AppSettings {
   autoLockMinutes: number;
   uiFontScale: number;
   uiTheme: UiThemeMode;
   backupDir: string;
+  autoBackupMode: AutoBackupMode;
+  autoBackupKeep: number;
+  autoBackupIncludeFiles: boolean;
+  closeBehavior: CloseBehavior;
   dataDir: string;
   appVersion: string;
   cipherVersion: string | null;
@@ -619,4 +630,8 @@ export interface SettingsPatch {
   uiFontScale?: number | null;
   uiTheme?: UiThemeMode | null;
   backupDir?: string | null;
+  autoBackupMode?: AutoBackupMode | null;
+  autoBackupKeep?: number | null;
+  autoBackupIncludeFiles?: boolean | null;
+  closeBehavior?: CloseBehavior | null;
 }

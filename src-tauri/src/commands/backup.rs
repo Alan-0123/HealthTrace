@@ -6,7 +6,7 @@
 use crate::database::repository::{backup as backup_repo, config};
 use crate::database::{migrations, connection};
 use crate::errors::{AppError, AppResult};
-use crate::models::{BackupRecord, BackupStatus, BackupVerifyResult};
+use crate::models::{BackupRecord, BackupStatus, BackupVerifyResult, DeleteBackupOutcome};
 use crate::security::DerivedKeys;
 use crate::services::backup_service;
 use crate::state::AppState;
@@ -46,11 +46,52 @@ pub fn get_backup_records(state: State<'_, Arc<AppState>>) -> AppResult<Vec<Back
     state.with_db(|conn| backup_repo::list(conn, 50))
 }
 
+/// 删除一条备份：按记录中的路径物理删除本地文件，再移除数据库记录。
+///
+/// - 文件存在但删除失败：返回错误，保留记录，用户可重试。
+/// - 文件不存在（可能已被手动删除）：提示并仍删除记录，清理孤儿数据。
+/// - 仅允许删除 .htbak 文件，避免被篡改的记录删掉无关文件。
 #[tauri::command]
-pub fn create_backup(
+pub fn delete_backup(
     state: State<'_, Arc<AppState>>,
+    record_id: String,
+) -> AppResult<DeleteBackupOutcome> {
+    let id = record_id.trim();
+    if id.is_empty() {
+        return Err(AppError::validation("备份记录 ID 不能为空。"));
+    }
+
+    let record = state.with_db(|conn| backup_repo::find_by_id(conn, id))?
+        .ok_or_else(|| AppError::not_found("备份记录不存在，可能已被删除。"))?;
+
+    let path = PathBuf::from(&record.file_path);
+    if path.extension().and_then(|e| e.to_str()) != Some("htbak") {
+        return Err(AppError::validation("备份文件路径无效，已拒绝删除。"));
+    }
+
+    let file_missing = !path.is_file();
+    if !file_missing {
+        fs::remove_file(&path)
+            .map_err(|e| AppError::io_err(format!("删除备份文件失败：{e}。请检查文件是否被其它程序占用。")))?;
+    }
+
+    // 文件已处理（或本就不存在），此时才移除记录；若失败则文件已删但记录残留，
+    // 下次列表刷新可通过路径校验识别为孤儿记录，不会静默累积错误。
+    state.with_db(|conn| backup_repo::delete(conn, id))?;
+
+    Ok(DeleteBackupOutcome {
+        file_missing,
+        file_name: record.file_name,
+    })
+}
+
+/// 备份核心逻辑，供手动备份命令与自动备份共用。
+/// source: "manual" 或 "auto"，用于区分来源、限制清理范围。
+pub(crate) fn create_backup_inner(
+    state: &Arc<AppState>,
     target_dir: Option<String>,
     include_files: Option<bool>,
+    source: &str,
 ) -> AppResult<BackupRecord> {
     let file_key = state.file_key()?;
     let vault = state.vault_dir();
@@ -106,8 +147,12 @@ pub fn create_backup(
             output.manifest.report_count,
             output.manifest.file_count,
             "success",
+            source,
         )?;
         let _ = config::set(conn, "backup_dir", &dir.to_string_lossy());
+        if source == "auto" {
+            let _ = config::set(conn, "last_auto_backup_at", &utils::now_ms().to_string());
+        }
 
         Ok(BackupRecord {
             id,
@@ -122,6 +167,80 @@ pub fn create_backup(
             created_at: output.manifest.created_at,
         })
     })
+}
+
+#[tauri::command]
+pub fn create_backup(
+    state: State<'_, Arc<AppState>>,
+    target_dir: Option<String>,
+    include_files: Option<bool>,
+) -> AppResult<BackupRecord> {
+    create_backup_inner(state.inner(), target_dir, include_files, "manual")
+}
+
+/// 判断定时备份是否到期（weekly/monthly）；off 与 on_exit 恒为 false。
+/// last_auto_backup_at 缺失时视为到期，便于首次启用后立即备份一次。
+pub(crate) fn scheduled_backup_due(state: &Arc<AppState>) -> bool {
+    let due = state.with_db(|conn| {
+        let mode = config::get(conn, "auto_backup_mode")?.unwrap_or_else(|| "off".to_string());
+        if mode != "weekly" && mode != "monthly" {
+            return Ok(false);
+        }
+        let last = config::get_int(conn, "last_auto_backup_at", 0)?;
+        if last <= 0 {
+            return Ok(true);
+        }
+        let interval_ms: i64 = if mode == "weekly" { 7 } else { 30 } * 24 * 60 * 60 * 1000;
+        Ok(utils::now_ms() - last >= interval_ms)
+    });
+    due.unwrap_or(false)
+}
+
+/// 自动备份执行入口（由退出事件与定时守护调用）。
+/// 返回是否真正生成了备份；锁定状态下静默跳过，不产生错误。
+pub(crate) fn run_auto_backup(state: &Arc<AppState>) -> bool {
+    // 锁定时 file_key() 会失败，直接跳过。
+    if !state.is_unlocked() {
+        return false;
+    }
+    let include_files = state
+        .with_db(|conn| Ok(config::get_int(conn, "auto_backup_include_files", 1)? != 0))
+        .unwrap_or(true);
+
+    match create_backup_inner(state, None, Some(include_files), "auto") {
+        Ok(_) => {
+            prune_auto_backups(state);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+/// 按保留份数清理自动备份；只处理 source='auto' 的记录与文件，绝不触碰手动备份。
+fn prune_auto_backups(state: &Arc<AppState>) {
+    let (keep, doomed) = match state.with_db(|conn| {
+        let keep = config::get_int(conn, "auto_backup_keep", 5)?.clamp(1, 20);
+        let mut list = backup_repo::list_by_source(conn, "auto")?;
+        // list 已按时间倒序，保留前 keep 条，其余待删。
+        let doomed: Vec<(String, String)> = list
+            .drain(keep as usize..)
+            .map(|r| (r.id, r.file_path))
+            .collect();
+        Ok((keep, doomed))
+    }) {
+        Ok(v) => v,
+        Err(_) => return,
+    };
+
+    if keep >= 1 {
+        for (id, path) in doomed {
+            // 仅删除 .htbak 备份文件，避免误删任意路径。
+            if path.ends_with(".htbak") {
+                let _ = fs::remove_file(&path);
+            }
+            let _ = state.with_db(|conn| backup_repo::delete(conn, &id));
+        }
+    }
 }
 
 #[tauri::command]
@@ -288,6 +407,7 @@ pub fn restore_backup(
             staged.manifest.report_count,
             staged.manifest.file_count,
             "restored",
+            "manual",
         )
         .map(|_| ())
     });

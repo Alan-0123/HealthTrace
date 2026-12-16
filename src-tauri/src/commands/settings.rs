@@ -19,6 +19,15 @@ fn load(state: &AppState, conn: &rusqlite::Connection) -> AppResult<AppSettings>
     let backup_dir = config::get(conn, "backup_dir")?
         .filter(|v| !v.trim().is_empty())
         .unwrap_or_else(|| state.default_backup_dir().to_string_lossy().to_string());
+    let auto_backup_mode = config::get(conn, "auto_backup_mode")?
+        .filter(|v| matches!(v.as_str(), "off" | "on_exit" | "weekly" | "monthly"))
+        .unwrap_or_else(|| "off".to_string());
+    let auto_backup_keep = config::get_int(conn, "auto_backup_keep", 5)?.clamp(1, 20);
+    let auto_backup_include_files =
+        config::get_int(conn, "auto_backup_include_files", 1)? != 0;
+    let close_behavior = config::get(conn, "close_behavior")?
+        .filter(|v| matches!(v.as_str(), "exit" | "minimize_to_tray"))
+        .unwrap_or_else(|| "exit".to_string());
     let schema_version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
@@ -32,6 +41,10 @@ fn load(state: &AppState, conn: &rusqlite::Connection) -> AppResult<AppSettings>
         ui_font_scale,
         ui_theme,
         backup_dir,
+        auto_backup_mode,
+        auto_backup_keep,
+        auto_backup_include_files,
+        close_behavior,
         data_dir: state.data_dir().to_string_lossy().to_string(),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         encryption_label: crate::security::encryption_label(cipher_version.as_deref()),
@@ -90,6 +103,35 @@ pub fn update_settings(
             .map_err(|e| AppError::io_err(format!("备份目录不可写：{e}")))?;
         let _ = std::fs::remove_file(&probe);
         state.with_db(|conn| config::set(conn, "backup_dir", dir))?;
+    }
+
+    if let Some(mode) = patch.auto_backup_mode.as_deref() {
+        if !matches!(mode, "off" | "on_exit" | "weekly" | "monthly") {
+            return Err(AppError::validation(
+                "自动备份时机只能选择：关闭 / 退出时 / 每周 / 每月。",
+            ));
+        }
+        state.with_db(|conn| config::set(conn, "auto_backup_mode", mode))?;
+    }
+
+    if let Some(keep) = patch.auto_backup_keep {
+        if !(1..=20).contains(&keep) {
+            return Err(AppError::validation("自动备份保留份数需在 1 到 20 之间。"));
+        }
+        state.with_db(|conn| config::set(conn, "auto_backup_keep", &keep.to_string()))?;
+    }
+
+    if let Some(include) = patch.auto_backup_include_files {
+        state.with_db(|conn| {
+            config::set(conn, "auto_backup_include_files", if include { "1" } else { "0" })
+        })?;
+    }
+
+    if let Some(behavior) = patch.close_behavior.as_deref() {
+        if !matches!(behavior, "exit" | "minimize_to_tray") {
+            return Err(AppError::validation("关闭窗口行为只能选择：退出 / 最小化到托盘。"));
+        }
+        state.with_db(|conn| config::set(conn, "close_behavior", behavior))?;
     }
 
     state.with_db(move |conn| load(&st, conn))

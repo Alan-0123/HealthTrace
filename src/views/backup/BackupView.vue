@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { open } from '@tauri-apps/plugin-dialog';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -7,12 +7,15 @@ import PanelCard from '@/components/PanelCard.vue';
 import SvgIcon from '@/components/SvgIcon.vue';
 import {
   createBackup,
+  deleteBackup,
   getBackupRecords,
   getBackupStatus,
   restoreBackup,
   verifyBackup,
 } from '@/api/backup';
-import { useSessionStore } from '@/stores/session';import { notifyError, notifySuccess } from '@/utils/feedback';
+import { useSessionStore } from '@/stores/session';
+import { dataVersion } from '@/utils/dataRefresh';
+import { notifyError, notifySuccess } from '@/utils/feedback';
 import { formatDateTime, formatFileSize, statusTagType } from '@/utils/format';
 import type { BackupRecord, BackupStatus, BackupVerifyResult } from '@/types';
 
@@ -24,6 +27,7 @@ const records = ref<BackupRecord[]>([]);
 const loading = ref(false);
 const backingUp = ref(false);
 const restoring = ref(false);
+const deletingId = ref<string | null>(null);
 const includeFiles = ref(true);
 const verifyResult = ref<BackupVerifyResult | null>(null);
 const verifyVisible = ref(false);
@@ -134,6 +138,40 @@ async function doRestore(path?: string): Promise<void> {
   }
 }
 
+/** 删除备份：物理删除本地文件并移除记录；文件缺失时仍清理记录。 */
+async function doDelete(record: BackupRecord): Promise<void> {
+  if (deletingId.value) return;
+  try {
+    await ElMessageBox.confirm(
+      `将永久删除备份文件「${record.fileName}」及其记录，此操作不可恢复。确定继续？`,
+      '删除备份',
+      { confirmButtonText: '删除', cancelButtonText: '取消', type: 'warning' },
+    );
+  } catch {
+    return;
+  }
+
+  deletingId.value = record.id;
+  try {
+    const outcome = await deleteBackup(record.id);
+    if (outcome.fileMissing) {
+      ElMessage.warning(`本地文件「${outcome.fileName}」可能已被手动删除，已移除对应记录。`);
+    } else {
+      ElMessage.success(`备份「${outcome.fileName}」已删除。`);
+    }
+    await load();
+  } catch (err) {
+    notifyError(err);
+  } finally {
+    deletingId.value = null;
+  }
+}
+
+// 任何页面发起的备份/恢复成功后，invoke 会递增 dataVersion，此处据此刷新列表与状态。
+watch(dataVersion, () => {
+  if (session.unlocked) void load();
+});
+
 onMounted(load);
 </script>
 
@@ -238,10 +276,18 @@ onMounted(load);
         <el-table-column label="时间" width="150">
           <template #default="{ row }">{{ formatDateTime(row.createdAt) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="150" fixed="right">
-          <template #default="{ row }">
-            <el-button text size="small" @click="doVerify(row.filePath)">校验</el-button>
-            <el-button text size="small" type="danger" @click="doRestore(row.filePath)">恢复</el-button>
+        <el-table-column label="操作" width="190" fixed="right">
+          <template #default="{ row: record }">
+            <el-button text size="small" @click="doVerify(record.filePath)">校验</el-button>
+            <el-button text size="small" type="danger" @click="doRestore(record.filePath)">恢复</el-button>
+            <el-button
+              text
+              size="small"
+              type="danger"
+              :loading="deletingId === record.id"
+              :disabled="deletingId !== null"
+              @click="doDelete(record)"
+            >删除</el-button>
           </template>
         </el-table-column>
       </el-table>

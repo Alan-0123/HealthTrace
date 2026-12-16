@@ -35,6 +35,7 @@ const MUTATING_COMMANDS = new Set([
   'create_reminder',
   'delete_reminder',
   'create_backup',
+  'delete_backup',
   'restore_backup',
   'update_settings',
   'set_report_type_preference',

@@ -13,8 +13,24 @@ pub mod utils;
 
 use state::AppState;
 use std::sync::Arc;
-use tauri::{Emitter, Manager};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{Emitter, Manager, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutEvent, ShortcutState};
+
+/// 退出前执行"退出时自动备份"；仅当模式为 on_exit 且处于解锁状态时生效。
+fn run_exit_backup(state: &Arc<AppState>) {
+    let mode = state
+        .with_db(|conn| {
+            Ok(crate::database::repository::config::get(conn, "auto_backup_mode")?
+                .unwrap_or_else(|| "off".to_string()))
+        })
+        .unwrap_or_else(|_| "off".to_string());
+    if mode == "on_exit" {
+        let _ = commands::backup::run_auto_backup(state);
+    }
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -23,6 +39,8 @@ pub fn run() {
         // 第二个进程由插件自动退出；只提示并聚焦已有窗口，不再创建新窗口。
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
+                // 窗口可能处于最小化到托盘后的隐藏状态，需先 show 再聚焦。
+                let _ = window.show();
                 let _ = window.unminimize();
                 let _ = window.set_focus();
             }
@@ -32,6 +50,7 @@ pub fn run() {
                 .show(|_| {});
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -43,13 +62,107 @@ pub fn run() {
             app.manage(state.clone());
 
             // 自动锁定守护线程：超时后关闭连接并清零密钥，再通知前端回到解锁页。
-            let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_secs(10));
-                if state.enforce_idle_lock() {
-                    let _ = handle.emit("ht://locked", "idle-timeout");
-                }
-            });
+            {
+                let handle = app.handle().clone();
+                let st = state.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                    if st.enforce_idle_lock() {
+                        let _ = handle.emit("ht://locked", "idle-timeout");
+                    }
+                });
+            }
+
+            // 定时备份守护线程：每分钟检查每周/每月备份是否到期。
+            {
+                let st = state.clone();
+                std::thread::spawn(move || loop {
+                    std::thread::sleep(std::time::Duration::from_secs(60));
+                    if commands::backup::scheduled_backup_due(&st) {
+                        let _ = commands::backup::run_auto_backup(&st);
+                    }
+                });
+            }
+
+            // 全局快捷键 Ctrl+L：立即锁定（锁定态下同样有效，不依赖数据库会话）。
+            {
+                let st = state.clone();
+                let handle = app.handle().clone();
+                app.global_shortcut()
+                    .on_shortcut("Ctrl+L", move |_app: &tauri::AppHandle, _s: &Shortcut, event: ShortcutEvent| {
+                        if event.state == ShortcutState::Pressed {
+                            st.lock();
+                            let _ = handle.emit("ht://locked", "shortcut");
+                        }
+                    })?;
+            }
+
+            // 托盘图标：左键显示窗口，右键菜单含"显示窗口"与"退出"。
+            // 托盘需长期存活，用 app.manage 持有，避免 setup 结束后被 drop 移除。
+            {
+                let show_item = MenuItem::with_id(app, "tray_show", "显示窗口", true, None::<&str>)?;
+                let quit_item = MenuItem::with_id(app, "tray_quit", "退出康迹", true, None::<&str>)?;
+                let tray_menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+                let tray_state = state.clone();
+                let tray = TrayIconBuilder::with_id("main-tray")
+                    .icon(app.default_window_icon().cloned().expect("应用图标缺失"))
+                    .menu(&tray_menu)
+                    .show_menu_on_left_click(false)
+                    .on_tray_icon_event(|tray, event| {
+                        if let TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } = event
+                        {
+                            if let Some(window) = tray.app_handle().get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                            }
+                        }
+                    })
+                    .on_menu_event(move |app, event| match event.id().as_ref() {
+                        "tray_show" => {
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.show();
+                                let _ = window.unminimize();
+                                let _ = window.set_focus();
+                            }
+                        }
+                        "tray_quit" => {
+                            run_exit_backup(&tray_state);
+                            app.exit(0);
+                        }
+                        _ => {}
+                    })
+                    .build(app)?;
+                app.manage(tray);
+            }
+
+            // 关闭窗口行为：exit 直接退出（退出前按 mode 备份）；minimize_to_tray 隐藏到托盘。
+            if let Some(window) = app.get_webview_window("main") {
+                let close_state = state.clone();
+                let close_handle = app.handle().clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { api, .. } = event {
+                        let behavior = close_state
+                            .with_db(|conn| {
+                                Ok(crate::database::repository::config::get(conn, "close_behavior")?
+                                    .unwrap_or_else(|| "exit".to_string()))
+                            })
+                            .unwrap_or_else(|_| "exit".to_string());
+                        if behavior == "minimize_to_tray" {
+                            api.prevent_close();
+                            if let Some(w) = close_handle.get_webview_window("main") {
+                                let _ = w.hide();
+                            }
+                        } else {
+                            run_exit_backup(&close_state);
+                        }
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -118,6 +231,7 @@ pub fn run() {
             // 备份与设置
             commands::backup::get_backup_status,
             commands::backup::get_backup_records,
+            commands::backup::delete_backup,
             commands::backup::create_backup,
             commands::backup::verify_backup,
             commands::backup::restore_backup,

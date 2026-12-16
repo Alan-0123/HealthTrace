@@ -613,6 +613,14 @@ pub struct BackupRecord {
     pub created_at: i64,
 }
 
+/// 删除备份的结果：file_missing 表示磁盘文件原本就不存在（可能已被手动删除）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteBackupOutcome {
+    pub file_missing: bool,
+    pub file_name: String,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BackupStatus {
@@ -670,6 +678,14 @@ pub struct AppSettings {
     /// 界面主题：light / dark / system，仅影响显示。
     pub ui_theme: String,
     pub backup_dir: String,
+    /// 自动备份触发时机：off / on_exit / weekly / monthly。
+    pub auto_backup_mode: String,
+    /// 自动备份保留份数（1–20）。
+    pub auto_backup_keep: i64,
+    /// 自动备份是否包含报告原始文件。
+    pub auto_backup_include_files: bool,
+    /// 关闭窗口行为：exit / minimize_to_tray。
+    pub close_behavior: String,
     pub data_dir: String,
     pub app_version: String,
     pub cipher_version: Option<String>,
@@ -686,6 +702,10 @@ pub struct SettingsPatch {
     pub ui_font_scale: Option<i64>,
     pub ui_theme: Option<String>,
     pub backup_dir: Option<String>,
+    pub auto_backup_mode: Option<String>,
+    pub auto_backup_keep: Option<i64>,
+    pub auto_backup_include_files: Option<bool>,
+    pub close_behavior: Option<String>,
 }
 
 /* -------------------------------- 首页汇总 -------------------------------- */

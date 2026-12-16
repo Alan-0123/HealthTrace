@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { open, save } from '@tauri-apps/plugin-dialog';
+import { save } from '@tauri-apps/plugin-dialog';
 import { relaunch } from '@tauri-apps/plugin-process';
 import { check } from '@tauri-apps/plugin-updater';
 import { ElMessageBox } from 'element-plus';
@@ -11,7 +11,6 @@ import {
   changePassword,
   exportPlainCopy,
   getSettings,
-  setAutoLock,
   updateSettings,
 } from '@/api/auth';
 import { errorMessage } from '@/api/invoke';
@@ -19,7 +18,12 @@ import { useSessionStore } from '@/stores/session';
 import { notifyError, notifySuccess } from '@/utils/feedback';
 import { applyUiFontScale } from '@/utils/uiScale';
 import { applyUiTheme } from '@/utils/uiTheme';
-import type { AppSettings, UiThemeMode } from '@/types';
+import type {
+  AppSettings,
+  AutoBackupMode,
+  CloseBehavior,
+  UiThemeMode,
+} from '@/types';
 
 const router = useRouter();
 const session = useSessionStore();
@@ -30,11 +34,18 @@ const uiFontScale = ref(100);
 const uiTheme = ref<UiThemeMode>('light');
 const saving = ref(false);
 
+// 自动备份与关闭行为（本地镜像，变更后写回 settings）
+const autoBackupMode = ref<AutoBackupMode>('off');
+const autoBackupKeep = ref(5);
+const autoBackupIncludeFiles = ref(true);
+const closeBehavior = ref<CloseBehavior>('exit');
+
 const currentPassword = ref('');
 const newPassword = ref('');
 const confirmPassword = ref('');
 const passwordSaving = ref(false);
 const passwordError = ref('');
+const passwordDialogVisible = ref(false);
 
 const exporting = ref(false);
 const exportPassword = ref('');
@@ -68,6 +79,33 @@ const fontScaleOptions = [
   { value: 130, label: '130% · 超大' },
 ];
 
+const autoBackupModeOptions: { value: AutoBackupMode; label: string }[] = [
+  { value: 'off', label: '关闭' },
+  { value: 'on_exit', label: '每次退出应用时' },
+  { value: 'weekly', label: '每周' },
+  { value: 'monthly', label: '每月' },
+];
+
+const closeBehaviorOptions: { value: CloseBehavior; label: string }[] = [
+  { value: 'exit', label: '直接退出' },
+  { value: 'minimize_to_tray', label: '最小化到托盘' },
+];
+
+/** 左侧分类导航：点击滚动到对应卡片。 */
+type SectionKey = 'display' | 'security' | 'privacy' | 'about';
+const sections: { key: SectionKey; label: string; icon: string }[] = [
+  { key: 'display', label: '显示与主题', icon: 'clock' },
+  { key: 'security', label: '安全与解锁', icon: 'shield' },
+  { key: 'privacy', label: '隐私与边界', icon: 'info' },
+  { key: 'about', label: '关于与更新', icon: 'refresh' },
+];
+const activeSection = ref<SectionKey>('display');
+
+/** 切换分类：activeSection 同时驱动菜单选中态与右侧内容显隐。 */
+function gotoSection(key: SectionKey): void {
+  activeSection.value = key;
+}
+
 async function load(): Promise<void> {
   try {
     const data = await getSettings();
@@ -75,6 +113,10 @@ async function load(): Promise<void> {
     autoLock.value = data.autoLockMinutes;
     uiFontScale.value = data.uiFontScale;
     uiTheme.value = data.uiTheme;
+    autoBackupMode.value = data.autoBackupMode ?? 'off';
+    autoBackupKeep.value = data.autoBackupKeep ?? 5;
+    autoBackupIncludeFiles.value = data.autoBackupIncludeFiles ?? true;
+    closeBehavior.value = data.closeBehavior ?? 'exit';
     applyUiFontScale(data.uiFontScale);
     applyUiTheme(data.uiTheme, true);
   } catch (err) {
@@ -82,39 +124,38 @@ async function load(): Promise<void> {
   }
 }
 
-async function changeAutoLock(value: number): Promise<void> {
+async function patchSettings(
+  patch: Parameters<typeof updateSettings>[0],
+  message: string,
+): Promise<void> {
+  if (saving.value) return;
   saving.value = true;
   try {
-    await setAutoLock(value);
-    notifySuccess(`自动锁定已设置为 ${value} 分钟。`);
-    await load();
+    settings.value = await updateSettings(patch);
+    notifySuccess(message);
   } catch (err) {
     notifyError(err);
   } finally {
     saving.value = false;
   }
+}
+
+async function changeAutoLock(value: number): Promise<void> {
+  if (value === autoLock.value) return;
+  await patchSettings({ autoLockMinutes: value }, `自动锁定已设置为 ${value} 分钟。`);
+  autoLock.value = value;
 }
 
 function onAutoLockChange(value: unknown): void {
   const minutes = Number(value);
-  if (Number.isFinite(minutes) && minutes !== autoLock.value) {
-    void changeAutoLock(minutes);
-  }
+  if (Number.isFinite(minutes) && minutes !== autoLock.value) void changeAutoLock(minutes);
 }
 
-async function changeFontScale(scale: number): Promise<void> {
-  if (scale === uiFontScale.value) return;
-  saving.value = true;
-  try {
-    settings.value = await updateSettings({ uiFontScale: scale });
-    uiFontScale.value = scale;
-    applyUiFontScale(scale);
-    notifySuccess(`界面字号已调整为 ${scale}%。`);
-  } catch (err) {
-    notifyError(err);
-  } finally {
-    saving.value = false;
-  }
+async function changeFontScale(value: number): Promise<void> {
+  if (value === uiFontScale.value) return;
+  await patchSettings({ uiFontScale: value }, `界面字号已调整为 ${value}%。`);
+  uiFontScale.value = value;
+  applyUiFontScale(value);
 }
 
 function onFontScaleChange(value: unknown): void {
@@ -124,18 +165,35 @@ function onFontScaleChange(value: unknown): void {
 
 async function changeTheme(theme: UiThemeMode): Promise<void> {
   if (theme === uiTheme.value || saving.value) return;
-  saving.value = true;
-  try {
-    settings.value = await updateSettings({ uiTheme: theme });
-    uiTheme.value = theme;
-    applyUiTheme(theme, true);
-    const label = themeOptions.find((item) => item.value === theme)?.label ?? theme;
-    notifySuccess(`界面主题已切换为「${label}」。`);
-  } catch (err) {
-    notifyError(err);
-  } finally {
-    saving.value = false;
-  }
+  await patchSettings(
+    { uiTheme: theme },
+    `界面主题已切换为「${themeOptions.find((o) => o.value === theme)?.label ?? theme}」。`,
+  );
+  uiTheme.value = theme;
+  applyUiTheme(theme, true);
+}
+
+async function changeAutoBackupMode(value: AutoBackupMode): Promise<void> {
+  if (value === autoBackupMode.value) return;
+  await patchSettings({ autoBackupMode: value }, '自动备份时机已更新。');
+  autoBackupMode.value = value;
+}
+
+async function changeAutoBackupKeep(value: number): Promise<void> {
+  if (value === autoBackupKeep.value) return;
+  await patchSettings({ autoBackupKeep: value }, `自动备份保留份数已设置为 ${value} 份。`);
+  autoBackupKeep.value = value;
+}
+
+async function changeAutoBackupIncludeFiles(value: boolean): Promise<void> {
+  await patchSettings({ autoBackupIncludeFiles: value }, '自动备份内容已更新。');
+  autoBackupIncludeFiles.value = value;
+}
+
+async function changeCloseBehavior(value: CloseBehavior): Promise<void> {
+  if (value === closeBehavior.value) return;
+  await patchSettings({ closeBehavior: value }, '关闭窗口行为已更新。');
+  closeBehavior.value = value;
 }
 
 function charClasses(value: string): number {
@@ -158,6 +216,11 @@ function clearPasswordForm(): void {
   newPassword.value = '';
   confirmPassword.value = '';
   passwordError.value = '';
+}
+
+function openPasswordDialog(): void {
+  clearPasswordForm();
+  passwordDialogVisible.value = true;
 }
 
 async function submitPasswordChange(): Promise<void> {
@@ -195,6 +258,7 @@ async function submitPasswordChange(): Promise<void> {
   try {
     const outcome = await changePassword(currentPassword.value, newPassword.value);
     clearPasswordForm();
+    passwordDialogVisible.value = false;
     notifySuccess(outcome.message);
     await load();
   } catch (err) {
@@ -233,7 +297,6 @@ async function exportPlainDatabase(): Promise<void> {
       filters: [{ name: 'SQLite 数据库', extensions: ['db'] }],
     });
   } catch (err) {
-    // dialog 插件的错误可能是纯字符串，直接展示原始内容，避免只显示笼统提示。
     exportError.value = errorMessage(err);
     notifyError(err);
     return;
@@ -250,21 +313,6 @@ async function exportPlainDatabase(): Promise<void> {
     notifyError(err);
   } finally {
     exporting.value = false;
-  }
-}
-
-async function changeBackupDir(): Promise<void> {
-  try {
-    const selected = await open({ directory: true, multiple: false, title: '选择默认备份目录' });
-    if (!selected || Array.isArray(selected)) return;
-    saving.value = true;
-    const updated = await updateSettings({ backupDir: selected });
-    settings.value = updated;
-    notifySuccess('默认备份目录已更新。');
-  } catch (err) {
-    notifyError(err);
-  } finally {
-    saving.value = false;
   }
 }
 
@@ -343,7 +391,7 @@ onMounted(() => {
 </script>
 
 <template>
-  <div class="ht-page">
+  <div class="ht-page settings-page">
     <div class="ht-page-head">
       <div>
         <h1 class="ht-page-title">系统设置</h1>
@@ -354,430 +402,392 @@ onMounted(() => {
       </el-button>
     </div>
 
-    <div class="grid">
-      <PanelCard title="安全与解锁">
-        <div class="row">
-          <div class="row-label">
-            <span>界面字号</span>
-            <em>整体缩放显示层，立即生效并保存到本机；不影响报告原始内容</em>
-          </div>
-          <el-select
-            :model-value="uiFontScale"
-            style="width: 150px"
-            :disabled="saving"
-            @change="onFontScaleChange"
+    <div class="settings-layout">
+      <!-- 左侧固定分类导航 -->
+      <aside class="settings-nav">
+        <div class="settings-nav-title">设置分类</div>
+        <button
+          v-for="item in sections"
+          :key="item.key"
+          type="button"
+          class="s-nav-item"
+          :class="{ active: activeSection === item.key }"
+          @click="gotoSection(item.key)"
+        >
+          <SvgIcon :name="item.icon" :size="16" />
+          <span>{{ item.label }}</span>
+        </button>
+        <div class="settings-nav-foot">所有设置仅保存在本机，不会上传至任何服务器。</div>
+      </aside>
+
+      <!-- 右侧详情区：仅显示当前选中分类 -->
+      <div class="settings-main">
+        <!-- 显示与主题 -->
+        <section v-show="activeSection === 'display'" class="panel-card-wrap">
+          <PanelCard title="显示与主题" subtitle="调整界面字号、主题与配色方案">
+            <div class="row">
+              <div class="row-label">
+                <span>界面字号</span>
+                <em>整体缩放显示层，立即生效并保存到本机；不影响报告原始内容</em>
+              </div>
+              <el-select
+                :model-value="uiFontScale"
+                style="width: 150px"
+                :disabled="saving"
+                @change="onFontScaleChange"
+              >
+                <el-option v-for="opt in fontScaleOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+              </el-select>
+            </div>
+            <div class="divider" />
+            <div class="row">
+              <div class="row-label">
+                <span>界面主题</span>
+                <em>浅色、深色或跟随 Windows 系统配色</em>
+              </div>
+              <el-select
+                :model-value="uiTheme"
+                style="width: 150px"
+                :disabled="saving"
+                @change="changeTheme"
+              >
+                <el-option v-for="opt in themeOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+              </el-select>
+            </div>
+          </PanelCard>
+        </section>
+
+        <!-- 安全与解锁 -->
+        <section v-show="activeSection === 'security'" class="panel-card-wrap">
+          <PanelCard title="安全与解锁" subtitle="控制自动锁定、自动备份与加密状态">
+            <div class="row">
+              <div class="row-label">
+                <span>自动锁定时间</span>
+                <em>无操作超过该时长后自动关闭数据库连接并清除密钥</em>
+              </div>
+              <el-select
+                :model-value="autoLock"
+                style="width: 140px"
+                :disabled="saving"
+                @change="onAutoLockChange"
+              >
+                <el-option v-for="opt in lockOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+              </el-select>
+            </div>
+            <div class="divider" />
+            <div class="row">
+              <div class="row-label">
+                <span>关闭窗口行为</span>
+                <em>最小化到托盘后仍保持解锁；退出时按下方策略决定是否自动备份</em>
+              </div>
+              <el-select
+                :model-value="closeBehavior"
+                style="width: 150px"
+                :disabled="saving"
+                @change="changeCloseBehavior"
+              >
+                <el-option v-for="opt in closeBehaviorOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+              </el-select>
+            </div>
+            <div class="divider" />
+            <div class="row">
+              <div class="row-label">
+                <span>自动备份时机</span>
+                <em>按固定节奏生成本机加密备份；应用处于锁定状态时跳过本次备份</em>
+              </div>
+              <el-select
+                :model-value="autoBackupMode"
+                style="width: 170px"
+                :disabled="saving"
+                @change="changeAutoBackupMode"
+              >
+                <el-option v-for="opt in autoBackupModeOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
+              </el-select>
+            </div>
+            <div class="divider" />
+            <div class="row">
+              <div class="row-label">
+                <span>自动备份保留份数</span>
+                <em>超过该数量后自动清理最早的自动备份，至少保留 1 份；不删除手动备份</em>
+              </div>
+              <div class="slider-wrap">
+                <el-slider
+                  :model-value="autoBackupKeep"
+                  :min="1"
+                  :max="20"
+                  :disabled="saving || autoBackupMode === 'off'"
+                  :format-tooltip="(v: number) => `${v} 份`"
+                  @change="changeAutoBackupKeep"
+                />
+              </div>
+            </div>
+            <div class="divider" />
+            <div class="row">
+              <div class="row-label">
+                <span>自动备份包含原始文件</span>
+                <em>关闭后仅备份数据库，体积更小，但无法从该备份恢复报告原始 PDF 与图片</em>
+              </div>
+              <el-switch
+                :model-value="autoBackupIncludeFiles"
+                :disabled="saving || autoBackupMode === 'off'"
+                @change="changeAutoBackupIncludeFiles"
+              />
+            </div>
+            <div class="divider" />
+            <div class="row">
+              <div class="row-label">
+                <span>主密码</span>
+                <em>不保存到数据库、配置文件或日志中；遗失后无法找回</em>
+              </div>
+              <el-button size="small" @click="openPasswordDialog">修改主密码</el-button>
+            </div>
+          </PanelCard>
+
+          <!-- 明文导出：开发测试所需，归入安全与解锁 -->
+          <PanelCard
+            title="导出明文副本"
+            subtitle="供 Navicat 等第三方工具查看；导出前请完全退出其它操作，用完立即删除文件"
           >
-            <el-option
-              v-for="opt in fontScaleOptions"
-              :key="opt.value"
-              :value="opt.value"
-              :label="opt.label"
-            />
-          </el-select>
-        </div>
+            <el-form label-width="96px" class="password-form" @submit.prevent>
+              <el-form-item label="当前主密码">
+                <el-input
+                  v-model="exportPassword"
+                  type="password"
+                  show-password
+                  placeholder="输入当前主密码以确认导出"
+                  :disabled="exporting"
+                  @keyup.enter="exportPlainDatabase"
+                />
+              </el-form-item>
+            </el-form>
+            <p class="pwd-rule">
+              数据库使用 Argon2id 派生的原始密钥加密，Navicat 无法直接用主密码连接。导出会得到未加密的
+              SQLite 文件，包含全部健康数据，不受主密码保护；也不会写入数据目录。
+            </p>
+            <p v-if="exportError" class="pwd-error">{{ exportError }}</p>
+            <div class="pwd-actions">
+              <el-button :disabled="exporting" @click="exportPassword = ''">清空</el-button>
+              <el-button
+                type="warning"
+                plain
+                :loading="exporting"
+                :disabled="!exportPassword.trim() || exporting"
+                @click="exportPlainDatabase"
+              >
+                选择位置并导出
+              </el-button>
+            </div>
+          </PanelCard>
+        </section>
 
-        <div class="divider" />
+        <!-- 隐私与边界 -->
+        <section v-show="activeSection === 'privacy'" class="panel-card-wrap">
+          <PanelCard title="隐私与边界" subtitle="请如实理解本软件能做什么、不能做什么">
+            <div class="privacy-grid">
+              <div class="privacy-item">
+                <SvgIcon name="offline" :size="16" color="#2ba471" />
+                <div>
+                  <strong>完全离线</strong>
+                  <p>不包含任何网络请求逻辑，OCR 与解析全部在本机完成，医疗数据不会上传。</p>
+                </div>
+              </div>
+              <div class="privacy-item">
+                <SvgIcon name="shield" :size="16" color="#2ba471" />
+                <div>
+                  <strong>加密落盘</strong>
+                  <p>数据库为 SQLCipher 密文；PDF 与图片以 AES-256-GCM 密文保存，磁盘不保留明文副本。</p>
+                </div>
+              </div>
+              <div class="privacy-item">
+                <SvgIcon name="info" :size="16" color="#E8833A" />
+                <div>
+                  <strong>内存态风险</strong>
+                  <p>应用解锁期间，明文与密钥会短暂存在于进程内存中。本地加密无法抵御具备系统权限的内存抓取。</p>
+                </div>
+              </div>
+              <div class="privacy-item">
+                <SvgIcon name="info" :size="16" color="#E8833A" />
+                <div>
+                  <strong>非医疗诊断</strong>
+                  <p>异常标记仅依据报告给出的参考范围计算，不构成医学诊断，请以医生意见为准。</p>
+                </div>
+              </div>
+            </div>
+          </PanelCard>
+        </section>
 
-        <div class="row">
-          <div class="row-label">
-            <span>自动锁定时间</span>
-            <em>无操作超过该时长后自动关闭数据库连接并清除密钥</em>
-          </div>
-          <el-select
-            :model-value="autoLock"
-            style="width: 140px"
-            :disabled="saving"
-            @change="onAutoLockChange"
-          >
-            <el-option v-for="opt in lockOptions" :key="opt.value" :value="opt.value" :label="opt.label" />
-          </el-select>
-        </div>
-
-        <div class="divider" />
-
-        <div class="row">
-          <div class="row-label">
-            <span>主密码</span>
-            <em>不保存到数据库、配置文件、浏览器存储或日志中；遗失后无法找回</em>
-          </div>
-          <span class="ht-pill ht-pill-normal">已启用</span>
-        </div>
-
-        <div class="divider" />
-
-        <div class="row">
-          <div class="row-label">
-            <span>数据库加密</span>
-            <em>SQLCipher 4，密钥由 Argon2id 派生，每次启动需重新解锁</em>
-          </div>
-          <span class="ht-mono">{{ settings?.cipherVersion ? `SQLCipher ${settings.cipherVersion}` : '—' }}</span>
-        </div>
-
-        <div class="divider" />
-
-        <div class="row">
-          <div class="row-label">
-            <span>文件与备份加密</span>
-            <em>报告原始文件与备份容器均使用 AES-256-GCM 独立加密</em>
-          </div>
-          <span class="ht-mono">{{ settings?.encryptionLabel || '—' }}</span>
-        </div>
-      </PanelCard>
-
-      <PanelCard title="数据位置">
-        <div class="row">
-          <div class="row-label">
-            <span>数据目录</span>
-            <em>加密数据库、报告密文与备份默认存放于此</em>
-          </div>
-        </div>
-        <div class="path-box ht-mono">{{ settings?.dataDir || '—' }}</div>
-
-        <div class="row" style="margin-top: 16px">
-          <div class="row-label">
-            <span>默认备份目录</span>
-            <em>可在备份页临时选择其它目录</em>
-          </div>
-          <el-button size="small" :disabled="saving" @click="changeBackupDir">更改</el-button>
-        </div>
-        <div class="path-box ht-mono">{{ settings?.backupDir || '—' }}</div>
-      </PanelCard>
-
-      <PanelCard title="主题设置" class="theme-panel">
-        <div class="section-label">全部主题</div>
-        <div class="theme-options">
-          <button
-            v-for="option in themeOptions"
-            :key="option.value"
-            type="button"
-            class="theme-card"
-            :class="{ active: uiTheme === option.value }"
-            :disabled="saving"
-            :aria-pressed="uiTheme === option.value"
-            @click="changeTheme(option.value)"
-          >
-            <span class="theme-preview" :class="`theme-preview--${option.value}`">
-              <span class="demo-side" />
-              <span class="demo-main">
-                <span class="demo-bar" />
-                <span class="demo-bar short" />
-                <span class="demo-block" />
-              </span>
-            </span>
-            <span class="theme-name">{{ option.label }}</span>
-            <span class="theme-hint">{{ option.hint }}</span>
-          </button>
-        </div>
-      </PanelCard>
-
-
+        <!-- 关于与更新 -->
+        <section v-show="activeSection === 'about'" class="panel-card-wrap">
+          <PanelCard title="关于与更新">
+            <div class="meta-grid">
+              <div class="meta-item">
+                <span class="k">应用版本</span>
+                <span class="v">{{ settings?.appVersion ?? '—' }}</span>
+              </div>
+              <div class="meta-item">
+                <span class="k">数据库结构版本</span>
+                <span class="v">v{{ settings?.schemaVersion ?? 0 }}</span>
+              </div>
+              <div class="meta-item">
+                <span class="k">密钥派生</span>
+                <span class="v">{{ settings?.kdfLabel ?? '—' }}</span>
+              </div>
+              <div class="meta-item">
+                <span class="k">数据库加密</span>
+                <span class="v ht-mono">{{ settings?.cipherVersion ? `SQLCipher ${settings.cipherVersion}` : '—' }}</span>
+              </div>
+              <div class="meta-item">
+                <span class="k">文件与备份加密</span>
+                <span class="v ht-mono">{{ settings?.encryptionLabel || '—' }}</span>
+              </div>
+              <div class="meta-item">
+                <span class="k">运行环境</span>
+                <span class="v">{{ settings?.offlineGuarantee ? 'Windows 本地桌面 / 离线' : '—' }}</span>
+              </div>
+            </div>
+            <div class="update-row">
+              <div class="update-copy">
+                <strong>应用更新</strong>
+                <span>{{ updateStatus }}</span>
+                <el-progress
+                  v-if="updating && updatePercent > 0"
+                  :percentage="updatePercent"
+                  :stroke-width="6"
+                  style="margin-top: 8px; max-width: 320px"
+                />
+              </div>
+              <el-button type="primary" :loading="updating" @click="checkForUpdate(false)">
+                {{ updating ? '处理中' : '检查更新' }}
+              </el-button>
+            </div>
+          </PanelCard>
+        </section>
+      </div>
     </div>
 
-    <PanelCard
+    <!-- 修改主密码弹窗 -->
+    <el-dialog
+      v-model="passwordDialogVisible"
       title="修改主密码"
-      subtitle="修改后当前会话保持解锁；修改前创建的备份仍需使用旧密码恢复"
+      width="460px"
+      :close-on-click-modal="false"
     >
       <el-form label-width="96px" class="password-form" @submit.prevent>
         <el-form-item label="当前密码">
-          <el-input
-            v-model="currentPassword"
-            type="password"
-            show-password
-            placeholder="请输入当前密码（旧密码不受 8 位限制）"
-            :disabled="passwordSaving"
-            @keyup.enter="submitPasswordChange"
-          />
+          <el-input v-model="currentPassword" type="password" show-password placeholder="请输入当前密码（旧密码不受 8 位限制）" :disabled="passwordSaving" @keyup.enter="submitPasswordChange" />
         </el-form-item>
         <el-form-item label="新密码">
-          <el-input
-            v-model="newPassword"
-            type="password"
-            show-password
-            maxlength="8"
-            placeholder="8 位新密码"
-            :disabled="passwordSaving"
-            @keyup.enter="submitPasswordChange"
-          />
+          <el-input v-model="newPassword" type="password" show-password maxlength="8" placeholder="8 位新密码" :disabled="passwordSaving" @keyup.enter="submitPasswordChange" />
         </el-form-item>
         <el-form-item label="确认新密码">
-          <el-input
-            v-model="confirmPassword"
-            type="password"
-            show-password
-            maxlength="8"
-            placeholder="再次输入 8 位新密码"
-            :disabled="passwordSaving"
-            @keyup.enter="submitPasswordChange"
-          />
+          <el-input v-model="confirmPassword" type="password" show-password maxlength="8" placeholder="再次输入 8 位新密码" :disabled="passwordSaving" @keyup.enter="submitPasswordChange" />
         </el-form-item>
       </el-form>
-
       <p class="pwd-rule">
-        新密码必须为 8 位，且包含字母与数字（或符号）中的至少两类。数据库与全部加密报告会同步换密钥。
+        新密码必须为 8 位，且包含字母与数字（或符号）中的至少两类。数据库与全部加密报告会同步换密钥；修改前创建的备份仍需使用旧密码恢复。
       </p>
       <p v-if="passwordError" class="pwd-error">{{ passwordError }}</p>
-
-      <div class="pwd-actions">
-        <el-button :disabled="passwordSaving" @click="clearPasswordForm">清空</el-button>
-        <el-button
-          type="primary"
-          :loading="passwordSaving"
-          :disabled="!passwordValid || passwordSaving"
-          @click="submitPasswordChange"
-        >
+      <template #footer>
+        <el-button :disabled="passwordSaving" @click="passwordDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="passwordSaving" :disabled="!passwordValid || passwordSaving" @click="submitPasswordChange">
           确认修改
         </el-button>
-      </div>
-    </PanelCard>
-
-    <PanelCard
-      title="导出明文副本"
-      subtitle="供 Navicat 等第三方工具查看；导出前请完全退出其它操作，用完立即删除文件"
-    >
-      <el-form label-width="96px" class="password-form" @submit.prevent>
-        <el-form-item label="当前主密码">
-          <el-input
-            v-model="exportPassword"
-            type="password"
-            show-password
-            placeholder="输入当前主密码以确认导出"
-            :disabled="exporting"
-            @keyup.enter="exportPlainDatabase"
-          />
-        </el-form-item>
-      </el-form>
-
-      <p class="pwd-rule">
-        数据库使用 Argon2id 派生的原始密钥加密，Navicat 无法直接用主密码连接。导出会得到未加密的
-        SQLite 文件，包含全部健康数据，不受主密码保护；也不会写入数据目录。
-      </p>
-      <p v-if="exportError" class="pwd-error">{{ exportError }}</p>
-
-      <div class="pwd-actions">
-        <el-button :disabled="exporting" @click="exportPassword = ''">清空</el-button>
-        <el-button
-          type="warning"
-          plain
-          :loading="exporting"
-          :disabled="!exportPassword.trim() || exporting"
-          @click="exportPlainDatabase"
-        >
-          选择位置并导出
-        </el-button>
-      </div>
-    </PanelCard>
-
-    <PanelCard title="隐私与安全边界" subtitle="请如实理解本软件能做什么、不能做什么">
-      <div class="privacy-grid">
-        <div class="privacy-item">
-          <SvgIcon name="offline" :size="16" color="#2ba471" />
-          <div>
-            <strong>完全离线</strong>
-            <p>不包含任何网络请求逻辑，OCR 与解析全部在本机完成，医疗数据不会上传。</p>
-          </div>
-        </div>
-        <div class="privacy-item">
-          <SvgIcon name="shield" :size="16" color="#2ba471" />
-          <div>
-            <strong>加密落盘</strong>
-            <p>数据库为 SQLCipher 密文；PDF 与图片以 AES-256-GCM 密文保存，磁盘不保留明文副本。</p>
-          </div>
-        </div>
-        <div class="privacy-item">
-          <SvgIcon name="info" :size="16" color="#E8833A" />
-          <div>
-            <strong>内存态风险</strong>
-            <p>应用解锁期间，明文与密钥会短暂存在于进程内存中。本地加密无法抵御具备系统权限的内存抓取。</p>
-          </div>
-        </div>
-        <div class="privacy-item">
-          <SvgIcon name="info" :size="16" color="#E8833A" />
-          <div>
-            <strong>非医疗诊断</strong>
-            <p>异常标记仅依据报告给出的参考范围计算，不构成医学诊断，请以医生意见为准。</p>
-          </div>
-        </div>
-      </div>
-    </PanelCard>
-
-    <PanelCard title="版本信息">
-      <div class="meta-grid">
-        <div class="meta-item">
-          <span class="k">应用版本</span>
-          <span class="v">{{ settings?.appVersion ?? '—' }}</span>
-        </div>
-        <div class="meta-item">
-          <span class="k">数据库结构版本</span>
-          <span class="v">v{{ settings?.schemaVersion ?? 0 }}</span>
-        </div>
-        <div class="meta-item">
-          <span class="k">密钥派生</span>
-          <span class="v">{{ settings?.kdfLabel ?? '—' }}</span>
-        </div>
-        <div class="meta-item">
-          <span class="k">运行环境</span>
-          <span class="v">{{ settings?.offlineGuarantee ? 'Windows 本地桌面 / 离线' : '—' }}</span>
-        </div>
-      </div>
-      <div class="update-row">
-        <div class="update-copy">
-          <strong>应用更新</strong>
-          <span>{{ updateStatus }}</span>
-          <el-progress
-            v-if="updating && updatePercent > 0"
-            :percentage="updatePercent"
-            :stroke-width="6"
-            style="margin-top: 8px; max-width: 320px"
-          />
-        </div>
-        <el-button type="primary" :loading="updating" @click="checkForUpdate(false)">
-          {{ updating ? '处理中' : '检查更新' }}
-        </el-button>
-      </div>
-    </PanelCard>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
-.grid {
+.settings-page {
+  padding: 18px 20px 28px;
+}
+
+.settings-layout {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-  margin-bottom: 16px;
+  grid-template-columns: 190px minmax(0, 1fr);
+  gap: 20px;
+  align-items: start;
 }
 
-.theme-panel {
-  grid-column: 1 / -1;
+.settings-nav {
+  position: sticky;
+  top: 0;
+  align-self: start;
+  background: var(--ht-card);
+  border: 1px solid var(--ht-border);
+  border-radius: var(--ht-radius);
+  box-shadow: var(--ht-shadow);
+  padding: 14px 10px 12px;
 }
 
-.section-label {
-  margin-bottom: 12px;
-  font-size: 13.5px;
-  font-weight: 600;
-}
-
-.theme-options {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.theme-card {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  min-width: 0;
-  padding: 10px 10px 12px;
-  border: 2px solid transparent;
-  border-radius: 11px;
-  background: transparent;
-  color: var(--ht-text);
-  text-align: center;
-  cursor: pointer;
-  transition: border-color 0.15s ease, background 0.15s ease;
-}
-
-.theme-card:hover:not(:disabled) {
-  background: var(--ht-primary-weak);
-}
-
-.theme-card.active {
-  border-color: var(--ht-primary);
-}
-
-.theme-card:disabled {
-  cursor: default;
-}
-
-.theme-preview {
-  display: flex;
-  height: 92px;
-  margin-bottom: 10px;
-  border: 1px solid #d6e0ee;
-  border-radius: 9px;
-  overflow: hidden;
-  background: #f8fafd;
-}
-
-.demo-side {
-  width: 24%;
-  background: #fff;
-  border-right: 1px solid rgba(120, 138, 164, 0.16);
-}
-
-.demo-main {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 13px 11px;
-}
-
-.demo-bar {
-  height: 7px;
-  border-radius: 4px;
-  background: rgba(120, 138, 164, 0.35);
-}
-
-.demo-bar.short {
-  width: 62%;
-}
-
-.demo-block {
-  flex: 1;
-  border-radius: 6px;
-  background: rgba(120, 138, 164, 0.16);
-}
-
-.theme-preview--dark {
-  border-color: #3b4658;
-  background: #262f3d;
-}
-
-.theme-preview--dark .demo-side {
-  background: #1b2230;
-  border-color: rgba(255, 255, 255, 0.06);
-}
-
-.theme-preview--dark .demo-bar {
-  background: rgba(226, 232, 240, 0.42);
-}
-
-.theme-preview--dark .demo-block {
-  background: rgba(226, 232, 240, 0.12);
-}
-
-.theme-preview--system {
-  border-color: #3b4658;
-  background: linear-gradient(90deg, #f8fafd 0 50%, #262f3d 50% 100%);
-}
-
-.theme-preview--system .demo-side {
-  background: #fff;
-}
-
-.theme-preview--system .demo-main {
-  background: linear-gradient(90deg, rgba(255, 255, 255, 0) 0 22%, rgba(38, 47, 61, 0) 22% 100%);
-}
-
-.theme-name {
-  font-size: 13.5px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-
-.theme-hint {
-  margin-top: 3px;
+.settings-nav-title {
+  padding: 0 10px 10px;
   font-size: 11.5px;
-  color: var(--ht-text-2);
-  line-height: 1.5;
+  color: var(--ht-text-4);
+  letter-spacing: 0.5px;
+}
+
+.s-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 10px;
+  margin-bottom: 2px;
+  border: none;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--ht-text-3);
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.s-nav-item:hover {
+  background: var(--ht-surface-hover);
+  color: var(--ht-primary);
+}
+
+.s-nav-item.active {
+  background: var(--ht-primary-weak);
+  color: var(--ht-primary);
+  font-weight: 600;
+}
+
+.settings-nav-foot {
+  margin: 12px 6px 0;
+  padding: 10px 8px 0;
+  border-top: 1px solid var(--ht-border);
+  font-size: 11px;
+  color: var(--ht-text-4);
+  line-height: 1.6;
+}
+
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-height: calc(100vh - 150px);
+  padding-right: 4px;
+  overflow-y: auto;
+}
+
+/* 单分类显示：section 内的多张卡片之间留间距 */
+.panel-card-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
 }
 
 .row {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 18px;
+  min-height: 44px;
 }
 
 .row-label {
@@ -786,11 +796,6 @@ onMounted(() => {
   gap: 4px;
   flex: 1;
   min-width: 0;
-}
-
-.row > .el-select,
-.row > .el-button {
-  flex: none;
 }
 
 .row-label span {
@@ -804,20 +809,22 @@ onMounted(() => {
   line-height: 1.6;
 }
 
+.row > .el-select,
+.row > .el-button,
+.row > .el-switch {
+  flex: none;
+}
+
 .divider {
   height: 1px;
   background: var(--ht-border);
-  margin: 14px 0;
+  margin: 13px 0;
 }
 
-.path-box {
-  margin-top: 8px;
-  background: var(--ht-surface-subtle);
-  border: 1px solid var(--ht-border);
-  border-radius: 8px;
-  padding: 9px 11px;
-  font-size: 11.5px;
-  word-break: break-all;
+.slider-wrap {
+  width: 196px;
+  flex: none;
+  padding-right: 8px;
 }
 
 .privacy-grid {
@@ -845,7 +852,7 @@ onMounted(() => {
 
 .meta-grid {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(3, 1fr);
   gap: 14px;
 }
 
@@ -871,7 +878,7 @@ onMounted(() => {
   gap: 16px;
   margin-top: 16px;
   padding-top: 14px;
-  border-top: 1px solid var(--ht-border, rgba(148, 163, 184, 0.25));
+  border-top: 1px solid var(--ht-border);
 }
 
 .update-copy {
@@ -879,12 +886,12 @@ onMounted(() => {
   flex-direction: column;
   gap: 4px;
   font-size: 12.5px;
-  color: var(--ht-text-2, #6b7280);
+  color: var(--ht-text-2);
 }
 
 .update-copy strong {
   font-size: 13px;
-  color: var(--ht-text, #374151);
+  color: var(--ht-text);
 }
 
 .password-form {
@@ -911,5 +918,4 @@ onMounted(() => {
   justify-content: flex-end;
   margin-top: 6px;
 }
-
 </style>

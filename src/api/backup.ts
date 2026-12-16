@@ -3,6 +3,7 @@ import type {
   BackupRecord,
   BackupStatus,
   BackupVerifyResult,
+  DeleteBackupOutcome,
   RestoreOutcome,
 } from '@/types';
 
@@ -22,6 +23,10 @@ export function createBackup(
     targetDir: targetDir ?? null,
     includeFiles,
   });
+}
+
+export function deleteBackup(recordId: string): Promise<DeleteBackupOutcome> {
+  return call<DeleteBackupOutcome>('delete_backup', { recordId });
 }
 
 export function verifyBackup(backupPath: string): Promise<BackupVerifyResult> {
