@@ -96,7 +96,8 @@ pub fn normalize_pdf_text(text: &str) -> String {
         Regex::new(r"([\p{Han}])([A-Za-z0-9(#])").expect("cjk lead regex")
     });
     let lead_cjk = LEAD_CJK.get_or_init(|| {
-        Regex::new(r"([A-Za-z0-9)#%])([\p{Han}])").expect("lead cjk regex")
+        // 含 '/'：A/G白球比 → A/G 白球比
+        Regex::new(r"([A-Za-z0-9)#%/])([\p{Han}])").expect("lead cjk regex")
     });
     let digit_letter =
         DIGIT_LETTER.get_or_init(|| Regex::new(r"(\d)([A-Za-z])").expect("digit letter regex"));

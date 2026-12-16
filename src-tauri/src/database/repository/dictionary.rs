@@ -179,11 +179,49 @@ fn map_exam_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<ExamItem> {
     })
 }
 
+/// 名称匹配变体：原文、去前导标记（`*`/`☆`）、去全部括号注释并去空白。
+/// 用于兜底“报告原文与字典写法仅差标记/括号说明/空格”的情况，避免为每个微调都加别名。
+fn match_key_variants(raw: &str) -> Vec<String> {
+    let base = raw.trim();
+    let mut out: Vec<String> = Vec::new();
+    let mut push = |value: String| {
+        let value = value.trim().to_string();
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    };
+    push(base.to_string());
+    let unmarked = base
+        .trim_start_matches(|c: char| matches!(c, '*' | '☆' | '★'))
+        .to_string();
+    push(unmarked.clone());
+    let mut cleaned = String::new();
+    let mut depth = 0i32;
+    for ch in unmarked.chars() {
+        match ch {
+            '(' | '（' => depth += 1,
+            ')' | '）' => {
+                if depth > 0 {
+                    depth -= 1;
+                }
+            }
+            _ => {
+                if depth == 0 && !ch.is_whitespace() {
+                    cleaned.push(ch);
+                }
+            }
+        }
+    }
+    push(cleaned);
+    out
+}
+
 /// 依据项目名称或缩写匹配标准项目 ID。
 ///
 /// 匹配顺序：先在 `category_hint` 指定的分类内按 名称 → 缩写 → 同义词 查找；
 /// 若未命中再在全局范围内查找。这样可在血常规与尿常规共用 WBC/RBC 等代号时，
 /// 依据报告类型正确归属到对应项目，避免跨类型错误合并趋势。
+/// 名称会尝试“原文 / 去标记 / 去括号注释去空白”三种写法；代号只按原文匹配（避免 Ca(校正) 被降级成 Ca）。
 pub fn match_item(
     conn: &Connection,
     name: &str,
@@ -192,7 +230,17 @@ pub fn match_item(
 ) -> AppResult<Option<String>> {
     let name = name.trim();
     let code = code.map(|c| c.trim()).filter(|c| !c.is_empty());
-    let candidates: Vec<&str> = [Some(name), code].into_iter().flatten().collect();
+    let mut candidates: Vec<String> = Vec::new();
+    for variant in match_key_variants(name) {
+        if !candidates.contains(&variant) {
+            candidates.push(variant);
+        }
+    }
+    if let Some(code) = code {
+        if !candidates.iter().any(|v| v == code) {
+            candidates.push(code.to_string());
+        }
+    }
 
     let scopes: Vec<Option<&str>> = match category_hint {
         Some(hint) => vec![Some(hint), None],
@@ -213,7 +261,7 @@ pub fn match_item(
                                 OR standard_name = ?1
                                 OR (',' || COALESCE(aliases, '') || ',') LIKE '%,' || ?1 || ',%')
                          LIMIT 1",
-                        params![cand, cat],
+                        params![cand.as_str(), cat],
                         |row| row.get::<_, String>(0),
                     )
                     .optional()?,
@@ -224,7 +272,7 @@ pub fn match_item(
                             OR standard_name = ?1
                             OR (',' || COALESCE(aliases, '') || ',') LIKE '%,' || ?1 || ',%'
                          LIMIT 1",
-                        [cand],
+                        [cand.as_str()],
                         |row| row.get::<_, String>(0),
                     )
                     .optional()?,

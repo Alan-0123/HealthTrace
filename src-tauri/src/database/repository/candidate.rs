@@ -609,6 +609,21 @@ pub fn delete_item(conn: &Connection, item_id: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// 仅更新“确认”勾选状态，不改写 `edited` 标记。
+///
+/// 勾选确认不代表人工改动了项目内容；若顺带置 `edited = 1`，会让字典补充后的
+/// 自动重匹配（仅处理 `edited = 0`）永远跳过该行。人工编辑内容请走 `update_item`。
+pub fn set_confirmed(conn: &Connection, item_id: &str, confirmed: bool) -> AppResult<()> {
+    let affected = conn.execute(
+        "UPDATE report_candidate_item SET confirmed = ?1, updated_at = ?2 WHERE id = ?3",
+        params![if confirmed { 1 } else { 0 }, utils::now_ms(), item_id],
+    )?;
+    if affected == 0 {
+        return Err(AppError::not_found("候选项目不存在。"));
+    }
+    Ok(())
+}
+
 pub fn confirm_all_items(conn: &Connection, candidate_id: &str) -> AppResult<i64> {
     let affected = conn.execute(
         "UPDATE report_candidate_item SET confirmed = 1, updated_at = ?1

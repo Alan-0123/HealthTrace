@@ -8,7 +8,7 @@ use crate::utils;
 use rusqlite::{Connection, OptionalExtension};
 
 /// 当前代码期望的数据库结构版本。
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 pub fn migrate(conn: &Connection) -> AppResult<i64> {
     conn.execute_batch(
@@ -146,6 +146,16 @@ pub fn migrate(conn: &Connection) -> AppResult<i64> {
         apply_v10(&tx)?;
         tx.execute(
             "INSERT INTO schema_migrations (version, applied_at) VALUES (10, ?1)",
+            [utils::now_ms()],
+        )?;
+        tx.commit()?;
+    }
+
+    if current < 11 {
+        let tx = conn.unchecked_transaction()?;
+        apply_v11(&tx)?;
+        tx.execute(
+            "INSERT INTO schema_migrations (version, applied_at) VALUES (11, ?1)",
             [utils::now_ms()],
         )?;
         tx.commit()?;
@@ -1215,6 +1225,134 @@ fn apply_v10(conn: &Connection) -> AppResult<()> {
     Ok(())
 }
 
+/// v11：补齐常见生化/电解质/肾功能/血脂组合报告的内置字典项目。
+///
+/// 背景：真实组合报告（肝功八项、血脂四项、肾功+电解质、血糖、渗透压等）中的
+/// 总蛋白、间接胆红素、碱性磷酸酶、谷氨酰转肽酶、白球比、非HDL-C、氯/钙/校正钙/磷/
+/// 二氧化碳/阴离子间隙、视黄醇结合蛋白、胱抑素C、肾小球滤过率、血晶体渗透压
+/// 等不在旧内置字典中，解析正确也匹配不到。
+///
+/// 约定：
+/// - 只补公共字典数据，不触碰任何个人报告/结果/候选数据；
+/// - 按 ID 与标准名双重去重，已存在（含用户自建）则跳过，不覆盖用户维护内容；
+/// - 极老夹具库缺少字典列/分类时跳过，不阻塞升级。
+fn apply_v11(conn: &Connection) -> AppResult<()> {
+    let table_exists = |name: &str| -> AppResult<bool> {
+        Ok(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
+            [name],
+            |row| row.get::<_, i64>(0),
+        )? == 1)
+    };
+    if !table_exists("examination_item")? || !table_exists("examination_category")? {
+        return Ok(());
+    }
+    for col in [
+        "category_id",
+        "standard_name",
+        "english_name",
+        "abbreviation",
+        "aliases",
+        "default_unit",
+        "default_reference_text",
+        "default_reference_min",
+        "default_reference_max",
+        "result_type",
+        "description",
+        "sort_order",
+    ] {
+        if !column_exists(conn, "examination_item", col)? {
+            return Ok(());
+        }
+    }
+
+    // (id, category_id, standard_name, abbreviation, aliases, default_unit,
+    //  default_reference_text, ref_min, ref_max, sort_order)
+    type SeedItem = (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        Option<&'static str>,
+        Option<&'static str>,
+        Option<f64>,
+        Option<f64>,
+        i64,
+    );
+    const TIERS_NON_HDL: &str =
+        "健康人群<4.2；中高危人群<3.4；极高危人群<2.6；超高危人群<2.2";
+    let seeds: &[SeedItem] = &[
+        // 肝功能
+        ("item_TP", "cat_liver", "总蛋白", "TP", "总蛋白,TP", Some("g/L"), Some("65-85"), Some(65.0), Some(85.0), 410),
+        ("item_IBIL", "cat_liver", "间接胆红素", "IBIL", "间接胆红素,IBIL,游离胆红素", Some("μmol/L"), Some("0-17"), Some(0.0), Some(17.0), 420),
+        ("item_ALP", "cat_liver", "碱性磷酸酶", "ALP", "碱性磷酸酶,ALP", Some("U/L"), Some("45-125"), Some(45.0), Some(125.0), 430),
+        ("item_GGT", "cat_liver", "谷氨酰转肽酶", "GGT", "谷氨酰转肽酶,谷氨酰转移酶,γ-谷氨酰转肽酶,GGT", Some("U/L"), Some("10-60"), Some(10.0), Some(60.0), 440),
+        ("item_AG_RATIO", "cat_liver", "白球比", "A/G", "白球比,白球比例,A/G,白蛋白球蛋白比值", None, Some("1.2-2.3"), Some(1.2), Some(2.3), 450),
+        // 血脂
+        ("item_NON_HDL", "cat_lipid", "非高密度脂蛋白胆固醇", "非HDL-C", "非高密度脂蛋白胆固醇,非HDL-C,non-HDL-C", Some("mmol/L"), Some(TIERS_NON_HDL), None, None, 510),
+        // 电解质
+        ("item_CL", "cat_electrolyte", "氯", "CL", "氯,血氯,Cl,CL", Some("mmol/L"), Some("99-110"), Some(99.0), Some(110.0), 710),
+        ("item_CA", "cat_electrolyte", "钙", "Ca", "钙,血钙,Ca", Some("mmol/L"), Some("2.11-2.52"), Some(2.11), Some(2.52), 720),
+        ("item_CA_CORR", "cat_electrolyte", "校正钙", "Ca(校正)", "校正钙,钙(校正),Ca(校正)", Some("mmol/L"), None, None, None, 730),
+        ("item_P", "cat_electrolyte", "磷", "P", "磷,血磷,无机磷,P", Some("mmol/L"), Some("0.85-1.51"), Some(0.85), Some(1.51), 740),
+        ("item_CO2", "cat_electrolyte", "二氧化碳", "CO2", "二氧化碳,总二氧化碳,CO2,TCO2", Some("mmol/L"), Some("22-29"), Some(22.0), Some(29.0), 750),
+        ("item_AG", "cat_electrolyte", "阴离子间隙", "AG", "阴离子间隙,AG,阴离子间隙(免费)", Some("mmol/L"), Some("8-16"), Some(8.0), Some(16.0), 760),
+        // 肾功能 / 相关
+        ("item_RBP", "cat_kidney", "视黄醇结合蛋白", "RBP", "视黄醇结合蛋白,RBP", Some("mg/L"), Some("25-70"), Some(25.0), Some(70.0), 440),
+        ("item_CYSC", "cat_kidney", "胱抑素C", "CysC", "胱抑素C,胱抑素,CysC", Some("mg/L"), Some("0.55-1.05"), Some(0.55), Some(1.05), 450),
+        ("item_EGFR", "cat_kidney", "肾小球滤过率", "eGFR", "肾小球滤过率,eGFR,估算肾小球滤过率", Some("ml/min"), Some("90-125"), Some(90.0), Some(125.0), 460),
+        // 其他检查
+        ("item_OSM", "cat_other", "血晶体渗透压", "OSM", "血晶体渗透压,晶体渗透压,血浆渗透压,OSM", Some("mOsm/L"), Some("280-320"), Some(280.0), Some(320.0), 510),
+    ];
+
+    let now = utils::now_ms();
+    for (id, category_id, standard_name, abbreviation, aliases, unit, ref_text, ref_min, ref_max, sort_order) in seeds {
+        let id_taken: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM examination_item WHERE id = ?1)",
+            [id],
+            |row| row.get::<_, i64>(0),
+        )? == 1;
+        let name_taken: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM examination_item WHERE standard_name = ?1)",
+            [standard_name],
+            |row| row.get::<_, i64>(0),
+        )? == 1;
+        if id_taken || name_taken {
+            continue;
+        }
+        let category_exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM examination_category WHERE id = ?1)",
+            [category_id],
+            |row| row.get::<_, i64>(0),
+        )? == 1;
+        if !category_exists {
+            continue;
+        }
+        conn.execute(
+            "INSERT OR IGNORE INTO examination_item
+             (id, category_id, standard_name, english_name, abbreviation, aliases, default_unit,
+              default_reference_text, default_reference_min, default_reference_max,
+              result_type, description, sort_order, created_at)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8, ?9, 'numeric', NULL, ?10, ?11)",
+            rusqlite::params![
+                id,
+                category_id,
+                standard_name,
+                abbreviation,
+                aliases,
+                unit,
+                ref_text,
+                ref_min,
+                ref_max,
+                sort_order,
+                now
+            ],
+        )?;
+    }
+    Ok(())
+}
+
 fn column_exists(conn: &Connection, table: &str, column: &str) -> AppResult<bool> {
     let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
     let mut rows = stmt.query([])?;
@@ -1283,7 +1421,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
 
         let custom: (String, Option<String>, Option<String>, Option<f64>) = conn
             .query_row(
@@ -1514,7 +1652,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         assert!(column_exists(&conn, "medical_report", "category_id").unwrap());
 
         let value = |id: &str| -> Option<String> {
@@ -1549,7 +1687,7 @@ mod tests {
         .unwrap();
 
         let version = migrate(&conn).unwrap();
-        assert_eq!(version, 10);
+        assert_eq!(version, 11);
         assert!(column_exists(&conn, "examination_item", "sort_order").unwrap());
 
         let order = |id: &str| -> i64 {

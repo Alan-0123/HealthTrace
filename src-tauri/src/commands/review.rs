@@ -183,24 +183,7 @@ pub fn set_candidate_item_confirmed(
     item_id: String,
     confirmed: bool,
 ) -> AppResult<()> {
-    state.with_db(|conn| {
-        cand_repo::update_item(
-            conn,
-            &item_id,
-            &CandidateItemPatch {
-                item_name: None,
-                item_code: None,
-                result_text: None,
-                unit: None,
-                reference_min: None,
-                reference_max: None,
-                reference_text: None,
-                page_no: None,
-                remark: None,
-                confirmed: Some(confirmed),
-            },
-        )
-    })
+    state.with_db(|conn| cand_repo::set_confirmed(conn, &item_id, confirmed))
 }
 
 /// 全部确认并保存为正式报告（同时建立报告文件关联）。

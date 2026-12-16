@@ -1,10 +1,18 @@
 //! 检测报告文本解析：把 PDF 文本层 / OCR 文本转换为结构化候选项目。
 //!
-//! 支持两类常见版式（已用真实血常规、尿常规报告样例验证）：
+//! 支持两类常见版式（已用真实血常规、尿常规、流式、细胞因子、生化组合报告验证）：
 //! 1. 中文名在前 + 可选英文缩写：`谷丙转氨酶(ALT) 56 U/L 9-50`
 //! 2. 代号在前 + 中文名 + 结果 + 参考范围（单位并入参考范围）：
 //!    `WBC 白细胞 7.70 3.5—9.5 10^9/L`、`%NEUT 中性粒细胞百分比 75.3 40—75 % ↑`
 //! 定性结果（- / ± / + / 黄色 / 清亮）与异常箭头（↑/↓）均能识别。
+//!
+//! 扩展性约定（新增报告单时优先改常量/字典，不改解析流程）：
+//! - 页脚/免责话术等噪声行 → `NOISE_MARKERS` 追加；
+//! - 新单位 → `UNIT_ALIASES` 追加（按完整 token 匹配，规范写法在前）；
+//! - 新报告类型关键词 → `REPORT_TYPE_RULES` 追加（命中多个类型时不推断）；
+//! - 项目名称里的括号注释（`(9-HR)`、`（免费）`、`(ALT)`）→ 由通用清理规则处理；
+//! - 字典项目 → 检查字典维护 / 字典导入 / 数据库迁移播种。
+//!
 //! 解析结果永远只写入候选表，必须经人工复核确认后才会进入正式结果表。
 
 use regex::Regex;
@@ -34,6 +42,76 @@ pub struct ParsedReport {
     pub items: Vec<ParsedItem>,
 }
 
+/// 页脚/说明性噪声标记：行内出现任一即整行忽略。
+/// 新增报告单若出现新的固定免责话术/脚注，只需在此追加，无需改解析逻辑。
+const NOISE_MARKERS: &[&str] = &[
+    "互认项目",
+    "标识等同",
+    "省份之间",
+    "仅反映此检验标本",
+    "仅对本次标本",
+    "仅对检测的标本",
+    "本报告仅对",
+    "供临床医生参考",
+    "仅对来样负责",
+    "本次检测结果仅",
+];
+
+/// 报告类型关键词表：命中多个不同细分类型（多组合报告）时不推断类型。
+/// 新增报告类型只需在此追加（关键词, 类型）。
+const REPORT_TYPE_RULES: &[(&str, &str)] = &[
+    ("血常规", "血常规"),
+    ("尿常规", "尿常规"),
+    ("肝功能", "肝功能"),
+    ("肾功能", "肾功能"),
+    ("血脂", "血脂"),
+    ("血糖", "血糖"),
+    ("电解质", "电解质"),
+    ("心电图", "心电图"),
+    ("ct", "影像检查"),
+    ("超声", "影像检查"),
+    ("b超", "影像检查"),
+    ("x线", "影像检查"),
+    ("生化", "生化检查"),
+];
+
+/// 分层目标值参考（如“健康人群 宜<3.4”“中高危人群 宜<2.6”）的人群标签。
+const TIER_GROUP_PATTERN: &str =
+    "健康人群|中高危人群|极高危人群|超高危人群|高危人群|中危人群|低危人群|一般人群";
+
+/// 常见检验单位及别名：按“完整 token”比对（可剥掉紧贴在前面的数值/范围），
+/// 避免短单位 `s` 命中 `mOsm/L`、`cysc` 这类单词内部。
+/// 新增单位只需在此追加（规范写法, 可接受别名）。
+const UNIT_ALIASES: &[(&str, &[&str])] = &[
+    ("10^9/L", &["10^9/L", "×10^9/L"]),
+    ("10^12/L", &["10^12/L", "×10^12/L"]),
+    ("mmol/L", &["mmol/L"]),
+    ("μmol/L", &["μmol/L", "umol/L", "µmol/L"]),
+    ("mg/dL", &["mg/dL"]),
+    ("mg/L", &["mg/L"]),
+    ("g/L", &["g/L"]),
+    ("g/dL", &["g/dL"]),
+    ("U/L", &["U/L"]),
+    ("IU/L", &["IU/L"]),
+    ("IU/mL", &["IU/mL"]),
+    ("ng/mL", &["ng/mL"]),
+    ("pg/mL", &["pg/mL"]),
+    ("mIU/L", &["mIU/L"]),
+    ("μIU/mL", &["μIU/mL", "uIU/mL"]),
+    ("mmHg", &["mmHg"]),
+    ("kg/m2", &["kg/m2", "kg/m²"]),
+    ("mS/cm", &["mS/cm"]),
+    ("mOsm/L", &["mOsm/L"]),
+    ("ml/min", &["ml/min", "mL/min"]),
+    ("/HPF", &["/HPF"]),
+    ("/ul", &["/ul", "/uL"]),
+    ("fL", &["fL"]),
+    ("pg", &["pg"]),
+    ("s", &["s"]),
+    ("%", &["%"]),
+    ("秒", &["秒"]),
+];
+
 fn range_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
@@ -58,6 +136,16 @@ fn mean_sd_re() -> &'static Regex {
 fn lower_bound_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?:≥|>|＞|不低于)\s*(\d+(?:\.\d+)?)").expect("lower regex"))
+}
+
+fn tier_reference_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(&format!(
+            r"({TIER_GROUP_PATTERN})\s*宜?\s*([<≤＜])\s*(\d+(?:\.\d+)?)"
+        ))
+        .expect("tier reference regex")
+    })
 }
 
 fn date_re() -> &'static Regex {
@@ -104,13 +192,55 @@ fn parse_exam_datetime(line: &str) -> Option<String> {
     Some(format!("{y:04}-{mth:02}-{d:02} {hour:02}:{minute:02}:{second:02}"))
 }
 
-/// 常见检验单位（按长度降序匹配，避免 "L" 抢先命中）。
-const UNITS: &[&str] = &[
-    "10^9/L", "10^12/L", "×10^9/L", "×10^12/L", "10^9/l", "10^12/l", "mmol/L", "μmol/L",
-    "umol/L", "μmol/l", "umol/l", "mg/dL", "mg/L", "g/L", "g/dL", "U/L", "u/L", "IU/L", "IU/mL",
-    "ng/mL", "pg/mL", "mIU/L", "μIU/mL", "mmHg", "kg/m2", "kg/m²", "mS/cm", "ms/cm", "/HPF",
-    "/ul", "/uL", "fL", "pg", "s", "%", "秒",
-];
+/// 常见单位的规范写法（按完整 token 识别；单位紧贴数值/范围时先剥掉前缀再识别）。
+fn unit_of_token(token: &str) -> Option<&'static str> {
+    let t = token.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let exact = UNIT_ALIASES.iter().find_map(|(canonical, aliases)| {
+        aliases
+            .iter()
+            .find(|alias| t == **alias || t.eq_ignore_ascii_case(alias))
+            .map(|_| *canonical)
+    });
+    if exact.is_some() {
+        return exact;
+    }
+    // 单位紧贴参考范围或结果：12--88pg/mL、75.3%
+    let stripped = t.trim_start_matches(|c: char| {
+        c.is_ascii_digit()
+            || matches!(c, '.' | '-' | '~' | '—' | '–' | '+' | '≤' | '≥' | '<' | '>')
+    });
+    if stripped.len() < t.len() && !stripped.is_empty() {
+        return UNIT_ALIASES.iter().find_map(|(canonical, aliases)| {
+            aliases
+                .iter()
+                .find(|alias| stripped == **alias || stripped.eq_ignore_ascii_case(alias))
+                .map(|_| *canonical)
+        });
+    }
+    None
+}
+
+fn find_unit(text: &str) -> Option<String> {
+    let mut best: Option<(usize, &'static str)> = None;
+    let mut cursor = 0usize;
+    for raw_token in text.split_whitespace() {
+        let pos = text[cursor..]
+            .find(raw_token)
+            .map(|p| cursor + p)
+            .unwrap_or(cursor);
+        cursor = pos + raw_token.len();
+        if let Some(unit) = unit_of_token(raw_token) {
+            match best {
+                Some((best_pos, _)) if best_pos <= pos => {}
+                _ => best = Some((pos, unit)),
+            }
+        }
+    }
+    best.map(|(_, unit)| unit.to_string())
+}
 
 fn is_cjkish(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
@@ -217,6 +347,45 @@ fn has_cjk(text: &str) -> bool {
     text.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c))
 }
 
+/// PDF 文本层偶发“每个字符印两遍”（如 `标标本本采样时间:: 22002266//1122//1122`）。
+/// 仅在整行非空白字符呈严格成对重复时折叠，避免误伤正常数据。
+fn is_doubled_line(line: &str) -> bool {
+    let chars: Vec<char> = line.chars().filter(|c| !c.is_whitespace()).collect();
+    if chars.len() < 6 || chars.len() % 2 != 0 {
+        return false;
+    }
+    if !chars.iter().any(|c| ('\u{4e00}'..='\u{9fff}').contains(c)) {
+        return false;
+    }
+    chars.chunks_exact(2).all(|pair| pair[0] == pair[1])
+}
+
+fn unfold_doubled_line(line: &str) -> String {
+    if !is_doubled_line(line) {
+        return line.to_string();
+    }
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = String::with_capacity(line.len() / 2 + 1);
+    let mut i = 0usize;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            if !out.ends_with(' ') {
+                out.push(' ');
+            }
+            i += 1;
+            continue;
+        }
+        if i + 1 < chars.len() && chars[i + 1] == chars[i] {
+            out.push(chars[i]);
+            i += 2;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out.trim().to_string()
+}
+
 /// 是否像“结果数值”：必须以数字/符号开头且能解析出数值。
 /// 不能只用 parse_number 判断，因为 `CD14-CD11b+` 这类代号会被截出 `14`。
 fn is_numeric_result_token(token: &str) -> bool {
@@ -234,8 +403,8 @@ fn is_greek_letter(ch: char) -> bool {
     matches!(ch, 'α'..='ω' | 'Α'..='Ω')
 }
 
-/// 代号/缩写合法字符：字母数字、希腊字母以及 `# % - . ' _ +`
-/// （覆盖 #NEUT、%NEUT、NRBC#、X'TAL、Cond.、RDW-SD、CD14-CD11b+、IFN-α、IL-1β）。
+/// 代号/缩写合法字符：字母数字、希腊字母以及 `# % - . ' _ + ( ) /`
+/// （覆盖 #NEUT、%NEUT、NRBC#、X'TAL、Cond.、RDW-SD、CD14-CD11b+、IFN-α、IL-1β、A/G 等）。
 fn is_code_token(token: &str) -> bool {
     let t = token.trim();
     if t.is_empty() || t.chars().count() > 16 {
@@ -256,8 +425,24 @@ fn is_code_token(token: &str) -> bool {
     t.chars().all(|c| {
         c.is_ascii_alphanumeric()
             || is_greek_letter(c)
-            || matches!(c, '#' | '%' | '-' | '.' | '\'' | '_' | '(' | ')' | '+')
+            || matches!(c, '#' | '%' | '-' | '.' | '\'' | '_' | '(' | ')' | '+' | '/')
     })
+}
+
+/// 形如 `Ca(校正)`：字母代号 + 中文限定括号，整体作为项目代号。
+fn is_code_token_with_cjk_qualifier(token: &str) -> bool {
+    let t = token.trim();
+    if let Some(open) = t.find('(') {
+        if t.ends_with(')') {
+            let base = t[..open].trim();
+            let inner = t[open + 1..t.len() - 1].trim();
+            return !base.is_empty()
+                && is_code_token(base)
+                && !inner.is_empty()
+                && inner.chars().all(|c| ('\u{4e00}'..='\u{9fff}').contains(&c));
+        }
+    }
+    false
 }
 
 /// 定性结果判定（尿常规干化学、外观等）。
@@ -313,31 +498,6 @@ fn parse_number(text: &str) -> Option<f64> {
     }
 }
 
-fn find_unit(text: &str) -> Option<String> {
-    let mut best: Option<(usize, &str)> = None;
-    for unit in UNITS {
-        if let Some(pos) = text.find(unit) {
-            match best {
-                Some((best_pos, best_unit)) => {
-                    if pos < best_pos || (pos == best_pos && unit.len() > best_unit.len()) {
-                        best = Some((pos, unit));
-                    }
-                }
-                None => best = Some((pos, unit)),
-            }
-        }
-    }
-    best.map(|(_, u)| u.to_string())
-}
-
-/// 判断 token 是否为完整单位（避免把 `NRBC%`、`WBC-M` 中含有的 `%` 当作单位）。
-fn is_unit_token(token: &str) -> bool {
-    match find_unit(token) {
-        Some(unit) => token.eq_ignore_ascii_case(&unit),
-        None => false,
-    }
-}
-
 fn arrow_hint(text: &str) -> Option<&'static str> {
     if text.contains('↑') || text.contains("▲") {
         Some("high")
@@ -345,6 +505,114 @@ fn arrow_hint(text: &str) -> Option<&'static str> {
         Some("low")
     } else {
         None
+    }
+}
+
+/// 异常箭头集合：只用于“纯箭头 token”的识别与结果 token 剥离。
+fn is_arrow_char(ch: char) -> bool {
+    matches!(ch, '↑' | '↓' | '▲' | '▼')
+}
+
+fn is_standalone_arrow(token: &str) -> bool {
+    let t = token.trim();
+    !t.is_empty() && t.chars().all(is_arrow_char)
+}
+
+/// 结果 token 去掉紧贴的箭头（`3.90↓` → `3.90`），箭头语义由整行 arrow_hint 负责。
+fn strip_result_arrow(token: &str) -> &str {
+    token.trim().trim_end_matches(is_arrow_char)
+}
+
+fn is_result_token(token: &str) -> bool {
+    let t = token.trim();
+    if t.is_empty() || is_standalone_arrow(t) {
+        return false;
+    }
+    let core = strip_result_arrow(t);
+    is_numeric_result_token(core) || is_qualitative(t)
+}
+
+/// 去掉名称 token 的前导标记（互认项目 `*` 等）。
+fn strip_leading_marks(text: &str) -> &str {
+    text.trim_start_matches(|c: char| matches!(c, '*' | '☆' | '★'))
+}
+
+/// 名称中括号注释的统一清理：
+/// - 括号内是“有效代号”（以字母/希腊字母开头，如 `(ALT)`、`(UF)`）→ 尚无代号时回填为 code；
+/// - 括号内是标记/说明（`(9-HR)`、`（免费）`、`(高倍视野)`）→ 直接丢弃；
+/// - 全部括号段都会被剥掉，不再只剥第一对。
+fn clean_name_token(token: &str, code: &mut Option<String>) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = token.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        if ch == '(' || ch == '（' {
+            if let Some(rel) = chars[i + 1..].iter().position(|c| *c == ')' || *c == '）') {
+                let inner: String = chars[i + 1..i + 1 + rel].iter().collect();
+                let inner = inner.trim();
+                let looks_like_code = is_code_token(inner)
+                    && inner
+                        .chars()
+                        .next()
+                        .map(|c| c.is_ascii_alphabetic() || is_greek_letter(c))
+                        .unwrap_or(false);
+                if looks_like_code && code.is_none() {
+                    *code = Some(inner.to_string());
+                }
+                i += rel + 2;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn finalize_name(raw: &str) -> String {
+    let mut name = strip_leading_marks(raw.trim()).to_string();
+    // 名称内部不应有空白（OCR 逐字分词、PDF 中英文边界补空格都会产生）
+    name = name.chars().filter(|c| !c.is_whitespace()).collect();
+    // 去掉前导“序号.” / “序号、”
+    let trimmed = name.trim_start_matches(|c: char| c.is_ascii_digit());
+    if trimmed.len() < name.len() {
+        let rest = trimmed.trim_start_matches(|c: char| matches!(c, '.' | '、' | '）' | ')'));
+        if rest.len() < trimmed.len() && !rest.is_empty() {
+            name = rest.to_string();
+        }
+    }
+    name.trim_matches(|c: char| matches!(c, ':' | '：' | '.' | '、' | ',' | ';' | '；'))
+        .to_string()
+}
+
+/// 从参考文本尾部收集分层目标值（如 `健康人群<3.4；中高危人群<2.6`）。
+fn collect_tier_text(tail: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for caps in tier_reference_re().captures_iter(tail) {
+        let group = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+        let symbol = caps.get(2).map(|m| m.as_str()).unwrap_or("<");
+        let value = caps.get(3).map(|m| m.as_str()).unwrap_or("");
+        if group.is_empty() || value.is_empty() {
+            continue;
+        }
+        let op = if symbol == "≤" { "≤" } else { "<" };
+        parts.push(format!("{group}{op}{value}"));
+    }
+    parts.join("；")
+}
+
+/// 分层目标值的续行（整行以人群标签开头，如 `中高危人群 宜<2.6`）。
+fn tier_continuation(line: &str) -> Option<String> {
+    let m = tier_reference_re().find(line)?;
+    if m.start() != 0 {
+        return None;
+    }
+    let text = collect_tier_text(line);
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
     }
 }
 
@@ -374,13 +642,17 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
     if HEADER_WORDS.iter().any(|w| compact.contains(w)) {
         return None;
     }
+    // 页脚免责/互认说明等噪声行
+    if NOISE_MARKERS.iter().any(|w| compact.contains(w)) {
+        return None;
+    }
     if let Some(m) = date_re().find(text) {
         if m.as_str().len() >= 8 && !has_cjk(text) {
             return None;
         }
     }
 
-    // 1) 参考范围
+    // 1) 参考范围 / 分层目标值
     let mut ref_min = None;
     let mut ref_max = None;
     let mut ref_text = None;
@@ -399,6 +671,20 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
     } else if let Some(m) = mean_sd_re().find(text) {
         ref_text = Some(m.as_str().trim().to_string());
         head_end = head_end.min(m.start());
+    } else if let Some(m) = tier_reference_re().find(text) {
+        // 分层目标值（健康人群/中高危… 宜<数值）：保留完整分层文本，不当作数值上下限参与判定。
+        let tier = collect_tier_text(&text[m.start()..]);
+        if !tier.is_empty() {
+            ref_text = Some(tier);
+            head_end = head_end.min(m.start());
+        } else if let Some(m) = upper_bound_re().find(text) {
+            ref_max = upper_bound_re()
+                .captures(m.as_str())
+                .and_then(|c| c.get(1))
+                .and_then(|c| c.as_str().parse::<f64>().ok());
+            ref_text = Some(m.as_str().trim().to_string());
+            head_end = head_end.min(m.start());
+        }
     } else if let Some(m) = upper_bound_re().find(text) {
         ref_max = upper_bound_re()
             .captures(m.as_str())
@@ -420,130 +706,144 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
     let unit = find_unit(after).or_else(|| find_unit(head));
     let arrow = arrow_hint(text);
 
-    // 2) 代号 / 名称 / 结果 分词
+    // 2) 代号 / 名称 / 结果
     let tokens: Vec<&str> = head.split_whitespace().collect();
     if tokens.is_empty() {
         return None;
     }
 
-    let mut idx = 0;
+    let mut idx = 0usize;
     // 行首序号列（如「1 CD14-CD11b+ 中性粒细胞 ...」）：纯数字且后面还有代号/中文时跳过。
     if tokens.len() >= 4
         && tokens[0].chars().all(|c| c.is_ascii_digit())
-        && (is_code_token(tokens[1]) || has_cjk(tokens[1]))
+        && (is_code_token(tokens[1])
+            || is_code_token_with_cjk_qualifier(tokens[1])
+            || has_cjk(tokens[1]))
     {
         idx = 1;
     }
+
     let mut code: Option<String> = None;
-    // 代号在前：WBC 白细胞 ... / %NEUT 中性粒细胞百分比 ... / CD14+ 单核细胞 ...
-    if tokens.len() >= idx + 2
-        && is_code_token(tokens[idx])
-        && !is_numeric_result_token(tokens[idx])
-        && !is_qualitative(tokens[idx])
-        && arrow_hint(tokens[idx]).is_none()
+
+    // PDF 归一化会在汉字与字母之间补空格（“非HDL-C” → “非 HDL-C”）；
+    // 行首“单字中文 + 代号 token”且在更后面还有中文名称时，合并回一个整体代号。
+    let mut leading_merged: Option<String> = None;
+    if tokens.len() >= idx + 3
+        && tokens[idx].chars().count() == 1
+        && has_cjk(tokens[idx])
+        && !is_result_token(tokens[idx + 1])
+        && (is_code_token(tokens[idx + 1]) || is_code_token_with_cjk_qualifier(tokens[idx + 1]))
+        && tokens[idx + 2..].iter().any(|t| has_cjk(t))
+    {
+        leading_merged = Some(format!("{}{}", tokens[idx], tokens[idx + 1]));
+    }
+
+    let first_is_code = leading_merged.is_some()
+        || is_code_token(tokens[idx])
+        || is_code_token_with_cjk_qualifier(tokens[idx]);
+    if first_is_code
+        && tokens.len() >= idx + 2
+        && !is_result_token(tokens[idx])
         && tokens[idx + 1..].iter().any(|t| has_cjk(t))
     {
-        code = Some(tokens[idx].to_string());
-        idx += 1;
-    }
-
-    // 名称：连续的中文片段（定性中文结果如“黄色/清亮”需排除在名称之外）。
-    // 归一化会把 `T细胞` / `NK细胞` 拆成 `T 细胞` / `NK 细胞`，
-    // 因此紧跟中文的纯字母 token 要并入名称，不能被后面的“尾随代号”规则吃掉。
-    let mut name_parts: Vec<&str> = Vec::new();
-    while idx < tokens.len() {
-        let token = tokens[idx];
-        if has_cjk(token) && !is_qualitative(token) {
-            name_parts.push(token);
-            idx += 1;
-            continue;
-        }
-        if !token.is_empty()
-            && token.chars().all(|c| c.is_ascii_alphabetic())
-            && !is_qualitative(token)
-            && idx + 1 < tokens.len()
-            && has_cjk(tokens[idx + 1])
-        {
-            name_parts.push(token);
-            idx += 1;
-            continue;
-        }
-        break;
-    }
-    // 中文名后紧跟代号：红细胞分布宽度 SD 46。
-    // 这里必须无条件跳过该 token：若已有前置代号（RDW-SD），仍要把结果 token 对齐到第 3 位，
-    // 否则会把“SD/CV”误当作结果导致整行丢弃。
-    if idx < tokens.len()
-        && is_code_token(tokens[idx])
-        && !is_numeric_result_token(tokens[idx])
-        && !is_qualitative(tokens[idx])
-        && arrow_hint(tokens[idx]).is_none()
-        && idx + 1 < tokens.len()
-    {
-        if code.is_none() {
+        if let Some(merged) = &leading_merged {
+            code = Some(merged.clone());
+            idx += 2;
+        } else {
             code = Some(tokens[idx].to_string());
+            idx += 1;
         }
-        idx += 1;
     }
 
-    let mut name = name_parts.join("");
-    // 名称中带括号代号：谷丙转氨酶(ALT)
-    if let Some(open) = name.find('(') {
-        if let Some(close) = name[open..].find(')') {
-            let inner = name[open + 1..open + close].trim();
-            if is_code_token(inner) && code.is_none() {
-                code = Some(inner.to_string());
+    // 名称：结果 token 之前的所有 token 归入名称（括号注释清理，单字母尾缀并回名称）。
+    let mut name_buf = String::new();
+    let mut result_idx: Option<usize> = None;
+    while idx < tokens.len() {
+        let tok = tokens[idx];
+        if is_standalone_arrow(tok) {
+            idx += 1;
+            continue;
+        }
+        if is_result_token(tok) {
+            result_idx = Some(idx);
+            break;
+        }
+        let cleaned = clean_name_token(tok, &mut code);
+        let cleaned = strip_leading_marks(cleaned.trim()).to_string();
+        if cleaned.is_empty() {
+            idx += 1;
+            continue;
+        }
+        let ascii_code_like = !has_cjk(&cleaned)
+            && is_code_token(&cleaned)
+            && !is_qualitative(&cleaned);
+        if ascii_code_like {
+            let single_latin = cleaned.chars().count() == 1
+                && cleaned
+                    .chars()
+                    .next()
+                    .map(|c| c.is_ascii_alphabetic())
+                    .unwrap_or(false);
+            if single_latin {
+                let next_is_name = tokens
+                    .get(idx + 1)
+                    .map(|t| has_cjk(t))
+                    .unwrap_or(false);
+                // 名称尾缀（胱抑素C）/名称前缀（T细胞）并回名称；名称后的单字母代号（钾 K 4.30）作为代号。
+                if !(!next_is_name && code.is_none() && !name_buf.is_empty()) {
+                    name_buf.push_str(&cleaned);
+                    idx += 1;
+                    continue;
+                }
+                code = Some(cleaned);
+                idx += 1;
+                continue;
             }
-            name = format!("{}{}", &name[..open], &name[open + close + 1..]);
+            // 名称后紧跟的多字母代号/尾缀（白细胞计数 WBC / 红细胞分布宽度 SD）：
+            // 尚无代号时作为 code，已有代号时忽略。
+            if code.is_none() {
+                code = Some(cleaned);
+            }
+            idx += 1;
+            continue;
         }
-    }
-    name = name
-        .trim_matches(|c: char| c.is_whitespace() || c == ':' || c == '：' || c == '.' || c == '、')
-        .to_string();
-    let stripped = name
-        .trim_start_matches(|c: char| c.is_ascii_digit() || c == '.' || c == '、')
-        .to_string();
-    if !stripped.is_empty() {
-        name = stripped;
-    }
-
-    if name.chars().count() < 2 {
-        if !dict_hit || code.is_none() {
-            return None;
-        }
-        name = code.clone().unwrap_or_default();
-    }
-
-    // 少数版式把异常箭头放在结果前（PTH 甲状旁腺素 ↑ 122.6 ...），
-    // 箭头仅作为判定提示，不能占据结果 token。
-    while idx < tokens.len() && arrow_hint(tokens[idx]).is_some() {
+        name_buf.push_str(&cleaned);
         idx += 1;
     }
 
-    // 3) 结果
-    let result_token = tokens.get(idx)?;
-    let result_text = result_token.trim().to_string();
+    let result_idx = result_idx?;
+    let result_text = strip_result_arrow(tokens[result_idx]).trim().to_string();
     if result_text.is_empty() {
         return None;
     }
     let value = parse_number(&result_text);
     let qual = is_qualitative(&result_text);
-    let cjk_result = has_cjk(&result_text) && !name_parts.is_empty();
-    if value.is_none() && !qual && !cjk_result {
+    if value.is_none() && !qual {
+        return None;
+    }
+
+    let mut name = finalize_name(&name_buf);
+    if name.is_empty() {
+        match &code {
+            Some(c) => name = c.clone(),
+            None => return None,
+        }
+    }
+    if name.chars().count() < 2 && !has_cjk(&name) {
         return None;
     }
 
     // 4) 残余 token：补充单位 / 定性参考文本
     let mut ref_text = ref_text;
     let mut unit = unit;
-    for tok in tokens.iter().skip(idx + 1) {
+    for tok in tokens.iter().skip(result_idx + 1) {
         let t = tok.trim();
-        if t.is_empty() {
+        if t.is_empty() || is_standalone_arrow(t) {
             continue;
         }
         if unit.is_none() {
-            if let Some(u) = find_unit(t) {
-                unit = Some(u);
+            if let Some(u) = unit_of_token(t) {
+                unit = Some(u.to_string());
                 continue;
             }
         }
@@ -554,7 +854,7 @@ fn parse_single_line(line: &str, page_no: i64, dict_hit: bool) -> Option<ParsedI
         }
     }
 
-    // 5) 异常状态
+    // 5) 异常状态：范围判定优先，算不出时用整行箭头兜底
     let computed_status = crate::utils::classify_abnormal(value, ref_min, ref_max, &result_text);
     let status = if computed_status == "unknown" {
         arrow
@@ -614,7 +914,7 @@ fn extra_record(raw: &str, result_text: &str) -> Option<String> {
             tokens.remove(0);
             continue;
         }
-        if is_unit_token(first) {
+        if unit_of_token(first).is_some() {
             tokens.remove(0);
             continue;
         }
@@ -700,10 +1000,33 @@ fn extract_hospital(line: &str) -> Option<String> {
     None
 }
 
+fn report_type_from_text(lower_text: &str) -> Option<String> {
+    let mut hits: Vec<&str> = Vec::new();
+    for (keyword, kind) in REPORT_TYPE_RULES {
+        let matched = if keyword.is_ascii() && keyword.len() <= 4 {
+            lower_text
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|token| token == *keyword)
+        } else {
+            lower_text.contains(keyword)
+        };
+        if matched && !hits.contains(kind) {
+            hits.push(kind);
+        }
+    }
+    // 多组合报告（血脂 + 电解质 + 生化…）无法归结为单一类型，宁可不填，避免误导报告名与分类提示。
+    if hits.len() == 1 {
+        Some(hits[0].to_string())
+    } else {
+        None
+    }
+}
+
 pub fn parse_report(text: &str, page_no: i64, dict_names: &[String]) -> ParsedReport {
     let mut report = ParsedReport::default();
     let cleaned = fix_ocr_artifacts(text);
-    let lines: Vec<&str> = cleaned.lines().collect();
+    // 先折叠页脚重影（每个字印两遍），再逐行解析；备注/日期/脚注都受益。
+    let lines: Vec<String> = cleaned.lines().map(unfold_doubled_line).collect();
 
     for line in lines.iter().take(30) {
         let l = normalize(line);
@@ -733,29 +1056,56 @@ pub fn parse_report(text: &str, page_no: i64, dict_names: &[String]) -> ParsedRe
     }
 
     let lower_text = text.to_lowercase();
-    let type_rules: &[(&str, &str)] = &[
-        ("血常规", "血常规"),
-        ("尿常规", "尿常规"),
-        ("肝功能", "肝功能"),
-        ("肾功能", "肾功能"),
-        ("血脂", "血脂"),
-        ("血糖", "血糖"),
-        ("电解质", "电解质"),
-        ("ct", "影像检查"),
-        ("超声", "影像检查"),
-        ("b超", "影像检查"),
-        ("x线", "影像检查"),
-        ("生化", "生化检查"),
-    ];
-    report.report_type = type_rules
-        .iter()
-        .find(|(k, _)| lower_text.contains(k))
-        .map(|(_, v)| v.to_string());
+    report.report_type = report_type_from_text(&lower_text);
 
     let mut seen: Vec<(Option<String>, String, String, i64)> = Vec::new();
-    for line in lines {
+    for line in &lines {
         let probe = normalize(line);
         let probe_trim = probe.trim();
+        if probe_trim.is_empty() {
+            continue;
+        }
+
+        // 分层目标值续行（如“中高危人群 宜<2.6”）：并入上一条项目的参考文本，不单独成项。
+        if let Some(extra) = tier_continuation(probe_trim) {
+            if let Some(prev) = report.items.last_mut() {
+                let is_tiered = prev
+                    .ref_text
+                    .as_deref()
+                    .map(|t| t.contains("人群<") || t.contains("人群≤"))
+                    .unwrap_or(false);
+                if is_tiered {
+                    if !prev.ref_text.as_deref().unwrap_or("").contains(&extra) {
+                        let merged = match prev.ref_text.as_deref() {
+                            Some(existing) if !existing.is_empty() => {
+                                format!("{existing}；{extra}")
+                            }
+                            _ => extra,
+                        };
+                        prev.ref_text = Some(merged);
+                    }
+                    if prev.unit.is_none() {
+                        if let Some(unit) = find_unit(probe_trim) {
+                            prev.unit = Some(unit);
+                        }
+                    }
+                    continue;
+                }
+            }
+        }
+
+        // 独立成行的单位（分层说明被拆行后，单位单独落在下一行）：补到上一条项目。
+        if probe_trim.split_whitespace().count() == 1 {
+            if let Some(unit) = unit_of_token(probe_trim) {
+                if let Some(prev) = report.items.last_mut() {
+                    if prev.unit.is_none() {
+                        prev.unit = Some(unit.to_string());
+                        continue;
+                    }
+                }
+            }
+        }
+
         let dict_hit = dict_names
             .iter()
             .any(|n| !n.is_empty() && probe_trim.contains(n.as_str()));
@@ -792,7 +1142,10 @@ pub fn report_name_from_filename(filename: &str) -> String {
 
 #[cfg(test)]
 mod hospital_tests {
-    use super::{extract_hospital, fix_ocr_artifacts, is_code_token, parse_report};
+    use super::{
+        extract_hospital, fix_ocr_artifacts, is_code_token, is_doubled_line, parse_report,
+        report_type_from_text, unfold_doubled_line,
+    };
 
     #[test]
     fn hospital_is_cut_out_of_merged_header_line() {
@@ -807,6 +1160,8 @@ mod hospital_tests {
         assert!(is_code_token("IL-1β"));
         assert!(is_code_token("IFN-γ"));
         assert!(is_code_token("TNF-α"));
+        assert!(is_code_token("A/G"));
+        assert!(is_code_token("Ca(校正)") || super::is_code_token_with_cjk_qualifier("Ca(校正)"));
         assert!(!is_code_token("IFN- α"), "空格未合并前不是合法代号");
         assert_eq!(
             fix_ocr_artifacts("IFN- α\nIL-1 β\nIFN -γ\nTNF- α"),
@@ -869,5 +1224,133 @@ mod hospital_tests {
         assert_eq!(report.items[0].result_text, "69.10");
         assert_eq!(report.items[6].code.as_deref(), Some("NLR"));
         assert_eq!(report.items[6].abnormal_status, "high");
+    }
+
+    #[test]
+    fn doubled_footer_line_is_detected_and_unfolded() {
+        let raw = "标标本本采采样样时时间间:: 22002266//1122//1122 0088::1188";
+        assert!(is_doubled_line(raw));
+        assert_eq!(unfold_doubled_line(raw), "标本采样时间: 2026/12/12 08:18");
+        assert!(!is_doubled_line("WBC 白细胞 5.21 3.5--9.5 10^9/L"));
+        assert!(!is_doubled_line("总胆红素 11.55 5--21 μmol/L"));
+
+        // 重影页里的采样时间经折叠后仍可解析
+        let page = "河南省人民医院检验报告单\n标标本本采采样样时时间间:: 22002266//1122//1122 0088::1188\n";
+        let report = parse_report(page, 1, &[]);
+        assert_eq!(report.exam_date.as_deref(), Some("2026-12-12 08:18:00"));
+    }
+
+    #[test]
+    fn mixed_panel_report_leaves_report_type_empty() {
+        assert_eq!(report_type_from_text("血脂四项 肾功+电解质 生化室电话"), None);
+        assert_eq!(
+            report_type_from_text("血常规 河南省人民医院检验报告单"),
+            Some("血常规".to_string())
+        );
+    }
+
+    #[test]
+    fn parses_items_with_mutual_recognition_suffix_and_slash_code() {
+        let text = [
+            "ALT *丙氨酸氨基转移酶(9-HR) 15.1 9--50 U/L",
+            "A/G 白球比 1.8 1.2--2.3",
+            "AG 阴离子间隙(免费) 3.90↓ 8--16 mmol/L",
+            "Ca(校正) 校正钙(免费) 2.31 mmol/L",
+            "Cysc 胱抑素C 1.138 ↑ 0.55--1.05 mg/L",
+        ]
+        .join("\n");
+        let report = parse_report(&text, 1, &[]);
+        assert_eq!(report.items.len(), 5, "{:?}", report.items);
+
+        let alt = &report.items[0];
+        assert_eq!(alt.name, "丙氨酸氨基转移酶");
+        assert_eq!(alt.code.as_deref(), Some("ALT"));
+        assert_eq!(alt.result_text, "15.1");
+        assert_eq!((alt.ref_min, alt.ref_max), (Some(9.0), Some(50.0)));
+
+        let ratio = &report.items[1];
+        assert_eq!(ratio.code.as_deref(), Some("A/G"));
+        assert_eq!(ratio.name, "白球比");
+        assert_eq!(ratio.result_text, "1.8");
+
+        let ag = &report.items[2];
+        assert_eq!(ag.code.as_deref(), Some("AG"));
+        assert_eq!(ag.name, "阴离子间隙");
+        assert_eq!(ag.result_text, "3.90");
+        assert_eq!(ag.abnormal_status, "low");
+        assert_eq!(ag.unit.as_deref(), Some("mmol/L"));
+
+        let ca = &report.items[3];
+        assert_eq!(ca.code.as_deref(), Some("Ca(校正)"));
+        assert_eq!(ca.name, "校正钙");
+        assert_eq!(ca.result_text, "2.31");
+        assert_eq!(ca.abnormal_status, "unknown");
+
+        let cysc = &report.items[4];
+        assert_eq!(cysc.code.as_deref(), Some("Cysc"));
+        assert_eq!(cysc.name, "胱抑素C");
+        assert_eq!(cysc.unit.as_deref(), Some("mg/L"));
+        assert_eq!(cysc.abnormal_status, "high");
+    }
+
+    #[test]
+    fn non_hdl_row_is_not_swallowed_by_hdl_and_keeps_tiered_reference() {
+        let text = [
+            "LDL-C *低密度脂蛋白胆固醇(9-HR) 2.296 健康人群 宜<3.4",
+            "中高危人群 宜<2.6",
+            "极高危人群 宜 <1.8",
+            "超高危人群 宜<1.4 中高危人群指患有糖",
+            "尿病、高血压、高脂血症、CKD 等疾病，极高",
+            "mmol/L",
+            "非 HDL-C 非高密度脂蛋白胆固醇 (免费) 2.829 健康人群 宜<4.2",
+            "中高危人群 宜<3.4",
+            "极高危人群 宜<2.6",
+            "超高危人群 宜<2.2 mmol/L",
+        ]
+        .join("\n");
+        let report = parse_report(&text, 1, &[]);
+        assert_eq!(report.items.len(), 2, "{:?}", report.items);
+
+        let ldl = &report.items[0];
+        assert_eq!(ldl.code.as_deref(), Some("LDL-C"));
+        assert_eq!(ldl.name, "低密度脂蛋白胆固醇");
+        assert_eq!(ldl.result_text, "2.296");
+        assert_eq!(ldl.abnormal_status, "unknown", "分层目标值不直接参与异常判定");
+        assert_eq!((ldl.ref_min, ldl.ref_max), (None, None), "分层目标值不得当普通上下限");
+        assert_eq!(
+            ldl.ref_text.as_deref(),
+            Some("健康人群<3.4；中高危人群<2.6；极高危人群<1.8；超高危人群<1.4")
+        );
+        assert_eq!(ldl.unit.as_deref(), Some("mmol/L"));
+
+        let non_hdl = &report.items[1];
+        assert_eq!(non_hdl.code.as_deref(), Some("非HDL-C"));
+        assert_eq!(non_hdl.name, "非高密度脂蛋白胆固醇");
+        assert_eq!(non_hdl.result_text, "2.829");
+        assert_eq!((non_hdl.ref_min, non_hdl.ref_max), (None, None));
+        assert_eq!(
+            non_hdl.ref_text.as_deref(),
+            Some("健康人群<4.2；中高危人群<3.4；极高危人群<2.6；超高危人群<2.2")
+        );
+        assert_eq!(non_hdl.unit.as_deref(), Some("mmol/L"));
+    }
+
+    #[test]
+    fn units_are_matched_by_token_not_substring() {
+        let text = [
+            "OSM 血晶体渗透压 305.25 280--320 mOsm/L",
+            "RBP 视黄醇结合蛋白 36.70 25--70 mg/l",
+            "eGFR 肾小球滤过率(免费) 75.93 ↓ 90--125(eGFR计算参考CKD-EPI 2021cysc-",
+            "CR公式) ml/min",
+        ]
+        .join("\n");
+        let report = parse_report(&text, 1, &[]);
+        assert_eq!(report.items.len(), 3, "{:?}", report.items);
+        assert_eq!(report.items[0].unit.as_deref(), Some("mOsm/L"));
+        assert_eq!(report.items[1].unit.as_deref(), Some("mg/L"));
+        assert_eq!(report.items[2].name, "肾小球滤过率");
+        assert_eq!(report.items[2].code.as_deref(), Some("eGFR"));
+        assert_eq!(report.items[2].unit, None, "不得把 cysc 里的 s 当单位");
+        assert_eq!(report.items[2].abnormal_status, "low");
     }
 }
